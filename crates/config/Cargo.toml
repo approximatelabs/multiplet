@@ -1,0 +1,18 @@
+[package]
+name = "multiplet-config"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+publish = false
+description = "The central configuration store (SR-02): one table of keys, the node's revision log, and the live snapshot every process reads."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+multiplet-kernel = { path = "../kernel" }
+
+[dev-dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+tempfile = "3"
+

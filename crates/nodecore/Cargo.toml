@@ -1,0 +1,52 @@
+[package]
+name = "multiplet-nodecore"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "nodecore"
+
+[dependencies]
+kernel = { package = "multiplet-kernel", path = "../kernel", features = ["http", "fetch"] }
+multiplet-config = { path = "../config" }
+resources = { package = "multiplet-resources", path = "../resources" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order", "float_roundtrip", "raw_value"] }
+hostbase = { package = "multiplet-hostbase", path = "../hostbase" }
+store = { package = "multiplet-store", path = "../store" }
+meter = { package = "multiplet-meter", path = "../meter" }
+network = { package = "multiplet-network", path = "../network" }
+multiplet-spec = { path = "../spec" }
+multiplet-archive = { path = "../archive" }
+multiplet-disk = { path = "../disk" }
+multiplet-viewer = { path = "../viewer" }
+base64 = "0.22"
+link = { package = "multiplet-link", path = "../link" }
+subtle = "2"
+png = "0.18"
+image = { version = "0.25", default-features = false, features = ["jpeg","png","webp"] }
+zune-jpeg = "0.5"
+image-webp = "0.2"
+tar = "0.4"
+zstd = "0.13"
+fancy-regex = "0.17"
+regex = "1"
+libc = "0.2"
+parking_lot = "0.12"
+getrandom = "0.2"
+tempfile = "3"
+sha2 = "0.10"
+md-5 = "0.10"
+num-traits = "0.2"
+
+[dev-dependencies]
+core-verified = { package = "multiplet-core-verified", path = "../core-verified" }
+rusqlite = { version = "0.32", features = ["trace","bundled","functions"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+store = { package = "multiplet-store", path = "../store", features = ["testing"] }
+harness = { package = "multiplet-harness", path = "../harness" }
+
+

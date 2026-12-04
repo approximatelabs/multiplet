@@ -1,0 +1,34 @@
+[package]
+name = "multiplet-network"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+description = "Fleet networking, traffic isolation, and egress"
+publish = false
+
+[lib]
+name = "network"
+path = "src/lib.rs"
+
+[dependencies]
+hostbase = { package = "multiplet-hostbase", path = "../hostbase" }
+multiplet-config = { path = "../config" }
+multiplet-disk = { path = "../disk" }
+# Keep traversal order for address maps and nft set numbering.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "arbitrary_precision"] }
+indexmap = { version = "2", features = ["serde"] }
+idna = "1"
+serde = { version = "1", features = ["derive"] }
+libc = "0.2"
+httparse = "1"
+openssl = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+url = "2"
+shlex = "2"
+kernel = { package = "multiplet-kernel", path = "../kernel" }
+
+[dev-dependencies]
+sha2 = "0.10"
+tempfile = "3"
+

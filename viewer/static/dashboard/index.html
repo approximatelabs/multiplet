@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fleets · Multiplet</title>
+<link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/"><i></i>multiplet</a>
+  <span class="where">this machine</span>
+  <span class="asof" id="asof"></span>
+  <button class="link" id="signout" hidden>sign out</button>
+</header>
+<main id="main">
+  <section id="signin" hidden>
+    <h1>Sign in</h1>
+    <p>Paste this node's admin token (<code>sudo cat /data/multiplet/control/admin.token</code>). It stays in this tab.</p>
+    <form id="signinform">
+      <input name="token" type="password" autocomplete="current-password" placeholder="admin token" aria-label="admin token">
+      <button type="submit">sign in</button>
+    </form>
+    <p class="err" id="signinerr"></p>
+  </section>
+  <section id="fleets" hidden>
+    <div class="row">
+      <h1>Fleets</h1>
+      <form id="filters">
+        <input name="q" type="search" placeholder="search name or id" autocomplete="off" aria-label="search fleets">
+        <select name="state" aria-label="state">
+          <option value="">any state</option><option value="running">running</option><option value="stopped">stopped</option>
+        </select>
+      </form>
+    </div>
+    <table><thead><tr><th>Name</th><th>State</th><th>Phase</th><th>Agents</th><th>Active</th><th>Created</th></tr></thead>
+      <tbody id="fleetrows"></tbody></table>
+    <h2>Launch a fleet</h2>
+    <p>Paste a fleet file (YAML). Validate shows the errors or the plan; launch runs it.</p>
+    <textarea id="file" rows="14" spellcheck="false" placeholder="apiVersion: fleet/v1&#10;kind: Fleet&#10;metadata: {name: my-fleet}&#10;spec: ..."></textarea>
+    <div class="row"><button id="validate">validate</button><button id="launch" disabled>launch</button><span id="launchmsg"></span></div>
+    <pre id="plan"></pre>
+  </section>
+  <section id="fleet" hidden>
+    <div class="row"><h1 id="fname"></h1><span id="fstate" class="pill"></span></div>
+    <div class="row actions">
+      <button data-op="stop">stop</button><button data-op="resume">resume</button>
+      <button data-op="extend">extend</button><button data-op="message">message</button>
+      <button data-op="delete" class="danger">delete</button><span id="opmsg"></span>
+    </div>
+    <div id="facts" class="facts"></div>
+    <h2>Agents</h2><div id="agents" class="facts"></div>
+    <h2>Runs</h2><ul id="sources"></ul>
+    <h2>Events</h2><pre id="events"></pre>
+  </section>
+</main>
+<script src="dashboard.js"></script>
+</body>
+</html>

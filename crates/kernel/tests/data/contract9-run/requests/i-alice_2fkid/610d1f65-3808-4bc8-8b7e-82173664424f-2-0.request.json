@@ -1,0 +1,1 @@
+{"at":1795551572.84,"request_id":"610d1f65-3808-4bc8-8b7e-82173664424f-2-0","client":"alice/kid","tag":null,"data":{"body":{"messages":[{"role":"system","content":"Say hello."},{"role":"user","content":"kid "}],"model":"local","max_tokens":4096},"headers":[["Content-Type","application/json"]]}}

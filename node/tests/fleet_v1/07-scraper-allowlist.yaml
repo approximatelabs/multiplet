@@ -1,0 +1,24 @@
+# Fleet file scenario 07 a scraper group limited to a domain allowlist (sec.gov), the analysts offline.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: filings
+spec:
+  command: >-
+    Collect 10-K filings for the companies in /shared/companies.csv into
+    /shared/filings/, then analyze revenue concentration into /shared/report.md.
+  agents:
+    - name: scraper
+      count: 4
+      prompt: Download filings from EDGAR (sec.gov) at most 5 requests per second, with a descriptive User-Agent.
+    - name: analyst
+      count: 8
+  storage:
+    shared: {seed: ./companies}
+  network:
+    groups:
+      scraper:
+        egress: {allow: [sec.gov, "*.sec.gov"]}
+        capture: requests
+        bandwidthMbps: {down: 50}
+  lifetime: {seconds: 14400}

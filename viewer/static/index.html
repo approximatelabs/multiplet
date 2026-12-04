@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run viewer · Multiplet</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/"><i></i>multiplet</a>
+  <span class="runname" id="runname"></span>
+  <span class="live-badge" id="livebadge"></span>
+  <nav id="nav">
+    <a href="#/" data-page="fleet">Fleet</a>
+    <a href="#/report" data-page="report">Report</a>
+    <a href="#/agents" data-page="agents">Agents</a>
+    <a href="#/messages" data-page="messages">Messages</a>
+    <a href="#/outbox" data-page="outbox">Outbox</a>
+    <a href="#/metrics" data-page="metrics">Metrics</a>
+    <a href="#/files" data-page="files">Files</a>
+  </nav>
+  <form id="topsearch"><input name="q" placeholder="search calls and files…" autocomplete="off"></form>
+</header>
+<main id="main"><div class="loading">Loading run…</div></main>
+<div class="tip" id="tip"></div>
+<script src="app.js"></script>
+<script src="fleet.js"></script>
+<script src="metrics.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+[Unit]
+Description=Multiplet fleet workspaces, nosuid,nodev: a guest's setuid file or device node is inert on the host
+Before=multiplet-host.service multiplet-console.service
+
+[Mount]
+What={projects}
+Where={projects}
+Type=none
+Options=bind,nosuid,nodev
+
+[Install]
+WantedBy=local-fs.target

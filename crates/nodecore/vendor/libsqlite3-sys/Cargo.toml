@@ -1,0 +1,20 @@
+[package]
+name = "libsqlite3-sys"
+version = "0.30.1"
+edition = "2021"
+license = "MIT"
+links = "sqlite3"
+publish = false
+
+[features]
+default = ["min_sqlite_version_3_14_0"]
+min_sqlite_version_3_14_0 = []
+bundled = ["bundled_bindings"]
+bundled_bindings = []
+# Features used in the upstream binding sources. Nodecore uses the bundled Linux build.
+bundled-sqlcipher-vendored-openssl = []
+loadable_extension = []
+
+[build-dependencies]
+cc = "1"
+flate2 = "1"

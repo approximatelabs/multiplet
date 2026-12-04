@@ -1,0 +1,20 @@
+# Fleet file scenario 36 a prebuilt image by tag plus a built image, on different groups.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: two-images
+spec:
+  command: Reproduce the results in /shared/paper and explain any differences.
+  images:
+    toolchain: {tag: img-sha256-0f3c9a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789ab}
+    notebook: {setup: ./notebook-setup.sh, sizeMiB: 24576}
+  agents:
+    - name: reproducer
+      count: 8
+      vm: {image: toolchain, vcpu: 4, memoryMiB: 8192}
+    - name: writer
+      count: 2
+      vm: {image: notebook}
+  storage:
+    shared: {seed: ./paper}
+  lifetime: {seconds: 10800}

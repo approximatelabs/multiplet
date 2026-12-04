@@ -1,0 +1,33 @@
+# A hybrid fleet: two models in one fleet (node capabilities agent_models and
+# model_endpoints).
+# Four workers run on the node's own model (`default`). The planner runs on a
+# model server you bring: your OpenAI-compatible endpoint, called with your own
+# API key, on your own bill. The key is a fleet secret (see "Secrets" in
+# node/api/SPEC.md): the fleet file names it and never holds its value.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: hybrid
+spec:
+  command: >-
+    Implement a small key-value store in /shared/kv with a test suite. The
+    planner writes the plan to /shared/plan.md; workers take tasks from it and
+    record progress there.
+  model: default
+  agents:
+    - name: planner
+      model:
+        url: https://models.example.com/v1   # your server's API base
+        model: your-model                    # its /v1/models id
+        key: {secret: planner-key}           # your API key, stored as a fleet secret
+      vm: {cpuQuota: 0.25, memoryMiB: 1024}   # writes /shared/plan.md, so it needs a VM
+      prompt: >-
+        You plan and review. Split the work into tasks in /shared/plan.md,
+        message workers with assignments, and review what they report. Keep
+        your turns short.
+    - name: worker
+      count: 4
+      vm: {vcpu: 2, cpuQuota: 0.5, memoryMiB: 2048}   # half a CPU guaranteed, bursts to 2
+      prompt: Take a task from /shared/plan.md, mark it taken, do it, then message the planner.
+  lifetime:
+    seconds: 1200

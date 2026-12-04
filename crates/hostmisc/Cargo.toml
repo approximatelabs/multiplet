@@ -1,0 +1,45 @@
+[package]
+name = "multiplet-hostmisc"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+rust-version = "1.96"
+description = "Host archive jobs, process launches and local storage services"
+publish = false
+
+[lib]
+name = "hostmisc"
+doctest = false
+
+[[bin]]
+name = "archive_job"
+path = "src/bin/archive_job.rs"
+
+[[bin]]
+name = "connection_log"
+path = "src/bin/connection_log.rs"
+
+[[bin]]
+name = "launcher"
+path = "src/bin/launcher.rs"
+
+[dependencies]
+hostbase = { package = "multiplet-hostbase", path = "../hostbase" }
+libc = "0.2"
+
+multiplet-disk = { path = "../disk" }
+multiplet-config = { path = "../config" }
+multiplet-resources = { path = "../resources" }
+multiplet-meter = { path = "../meter" }
+multiplet-kernel = { path = "../kernel" }
+multiplet-nodecore = { path = "../nodecore" }
+multiplet-archive = { path = "../archive" }
+multiplet-spec = { path = "../spec" }
+multiplet-viewer = { path = "../viewer" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision","preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3"
+harness = { package = "multiplet-harness", path = "../harness" }

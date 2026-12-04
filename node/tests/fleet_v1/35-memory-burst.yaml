@@ -1,0 +1,16 @@
+# Fleet file scenario 35 a build farm whose builds briefly need much more memory.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: build-farm
+spec:
+  command: Build every package in /shared/packages.txt from source and record failures in /shared/failures.md.
+  agents:
+    - name: builder
+      count: 48
+      vm: {vcpu: 4, cpuQuota: 1, memoryMiB: 2048, memoryLimitMiB: 12288}
+  storage:
+    shared: {seed: ./packages}
+  network:
+    default: {egress: internet}
+  lifetime: {seconds: 21600}

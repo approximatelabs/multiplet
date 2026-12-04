@@ -1,0 +1,19 @@
+# Fleet file scenario 19 a large-memory VM group, and a GPU group.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: big-boxes
+spec:
+  command: Profile and reduce peak memory of the pipeline in /shared/pipeline.
+  agents:
+    - name: profiler
+      count: 4
+      vm:
+        vcpu: 16
+        memoryMiB: 32768
+        # gpus: 1            # not supported: Firecracker has no GPU passthrough
+    - name: helper
+      count: 8
+  storage:
+    shared: {seed: ./pipeline}
+  lifetime: {seconds: 7200}

@@ -1,0 +1,22 @@
+# Fleet file scenario 06 researchers with internet, coders without.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: research-and-build
+spec:
+  command: >-
+    Build the best open-source implementation of the algorithm described in
+    /shared/brief.md. Researchers find and summarize prior work into
+    /shared/notes/; coders implement and benchmark in /shared/src/.
+  agents:
+    - name: researcher
+      count: 4
+      prompt: Search the web for papers and implementations. Summarize what matters; do not write the main code.
+    - name: coder
+      count: 12
+  storage:
+    shared: {seed: ./brief}
+  network:
+    groups:
+      researcher: {egress: internet}
+  lifetime: {seconds: 10800}

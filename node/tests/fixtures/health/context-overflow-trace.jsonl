@@ -1,0 +1,2 @@
+{"t":"model_error","error":"model HTTP 400: {\"error\":{\"message\":\"The input (328589 tokens) is longer than the model's context length (262144 tokens).\"}} (10ms)","transient":false,"failures":1}
+{"t":"stop","value":{"reason":"loop_error","error":"model HTTP 400: {\"error\":{\"message\":\"The input (328589 tokens) is longer than the model's context length (262144 tokens).\"}} (10ms)"}}

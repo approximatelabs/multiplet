@@ -1,0 +1,15 @@
+{
+  "capacity": {"cpu": 4, "memoryMiB": 57344, "vms": 128},
+  "hostReserveMiB": 8192,
+  "resourceContract": {
+    "version": 1,
+    "workerCpus": [0, 1, 2, 3],
+    "harnessCpus": [4],
+    "controlCpus": [5],
+    "domainSize": 4,
+    "harnessCpu": 0.25,
+    "minimumGuestMemoryMiB": 512,
+    "pageCacheMiB": 64,
+    "poolOverheadMiB": 64
+  }
+}

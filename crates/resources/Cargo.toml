@@ -1,0 +1,33 @@
+[package]
+name = "multiplet-resources"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+description = "Host resource enforcement, admission, placement, and accounting"
+publish = false
+
+[lib]
+name = "resources"
+path = "src/lib.rs"
+
+[dependencies]
+multiplet-config = { path = "../config" }
+multiplet-kernel = { path = "../kernel" }
+multiplet-spec = { path = "../spec" }
+multiplet-disk = { path = "../disk" }
+multiplet-meter = { path = "../meter" }
+base64 = "0.22"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+sha2 = "0.10"
+socket2 = "0.6"
+libc = "0.2"
+rusqlite = { version = "0.32", features = ["bundled","hooks"] }
+
+tempfile = "3"
+
+[dev-dependencies]
+multiplet-nodecore = { path = "../nodecore" }
+

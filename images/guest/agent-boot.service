@@ -1,0 +1,11 @@
+[Unit]
+Description=Address, shared mount, and host note for this agent machine
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/agent-boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

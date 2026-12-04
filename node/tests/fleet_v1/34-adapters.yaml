@@ -1,0 +1,17 @@
+# Fleet file scenario 34 per-group LoRA adapters on one base model.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: specialists
+spec:
+  command: Answer the analytics questions in /shared/questions/ with SQL against /shared/warehouse.db.
+  model: glm
+  agents:
+    - name: sql
+      count: 16
+      model: {name: glm, adapter: sql-expert}
+    - name: generalist
+      count: 16
+  storage:
+    shared: {seed: ./warehouse}
+  lifetime: {seconds: 7200}

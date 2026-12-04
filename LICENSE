@@ -1,0 +1,100 @@
+Multiplet Source License, version 1.0
+
+Copyright 2026 Approximate Labs Inc. ("the Licensor").
+
+1. What you may do
+
+Subject to the limits below, the Licensor grants you a non-exclusive, royalty-free, worldwide licence to use, copy,
+modify, create derivative works of, and distribute the Software, for any purpose, including commercial purposes and
+use in production.
+
+This includes running the Software for your own work and that of your Affiliates at any scale, on any number of
+machines, without payment and without notice to the Licensor.
+
+2. The one limit: Fleets as a Service above the threshold
+
+2.1 "Fleets as a Service" means giving a third party the ability to run fleets of AI agents on the Software, or
+on a derivative work of it, in a way that lets that third party exercise meaningful control over what runs: for
+example by submitting fleet definitions, choosing the agents' instructions or models, or reserving compute for
+agents. It makes no difference whether access is through an API, a console, a managed cluster or machines dedicated
+to one customer.
+
+2.2 Fleets as a Service does not include:
+
+- (a) Internal use. Use by you and your Affiliates, including by your and their employees and contractors
+  working on your behalf, that does not make the Software or its capabilities available to third parties.
+- (b) Products built with fleets. A product or service whose users receive its results, where any fleets run
+  inside it are defined and controlled by you and not by its users.
+- (c) Relaying. Passing requests to the Licensor's own service or to a Certified Provider.
+- (d) Professional services. Installing, configuring, supporting or modifying the Software for a customer who
+  operates it themselves under this licence.
+
+2.3 If you or any of your Affiliates offer Fleets as a Service, and the total revenue of you and your Affiliates
+from all sources exceeds 10 million US dollars (or the equivalent in other currencies) over any consecutive 12
+months, you must have a separate written agreement with the Licensor, or be a Certified Provider, before offering
+or continuing to offer Fleets as a Service.
+
+2.4 "Affiliate" means any entity that controls you, is controlled by you, or is under common control with you,
+where control means owning more than half of the voting interests or having the power to direct management.
+
+2.5 "Certified Provider" means a party the Licensor has authorised in writing to offer Fleets as a Service. The
+Licensor publishes the current list at https://multiplet.ai/providers.
+
+2.6 If you offer Fleets as a Service without an agreement under 2.3,
+you must state prominently in that service's documentation and user interface that it is built on Multiplet.
+
+3. Copies and derivative works
+
+3.1 Every copy of the Software, and every derivative work of it, in source or any other form, stays under this
+licence. You may not offer it under other terms, and you may not remove, alter or obscure any licensing, copyright
+or other notice of the Licensor in it.
+
+3.2 If you distribute the Software or a derivative work, you must include a copy of this licence, and if you
+changed the Software you must say prominently that you did.
+
+3.3 Parts of the Software that come from others stay under their own licences, as marked in the source. In
+particular the Affordance agent runtime is licensed under the Apache License 2.0 and nothing here limits it.
+
+4. Patents
+
+The Licensor grants you a licence, under any patent claims the Licensor can license that would be infringed by the
+Software as the Licensor provides it, to make, use, sell, offer for sale, import and have made the Software, in
+each case subject to the limits of this licence. If you or your company make any written claim that the Software
+infringes or contributes to the infringement of any patent, your patent licence for the Software ends immediately.
+
+5. Trademarks
+
+This licence gives you no right to use the Licensor's names, logos or trademarks, including "Multiplet", except to
+say truthfully that your work is built on or derived from Multiplet. You may not call a service "Multiplet", or
+present it as official or certified, unless you are a Certified Provider or the Licensor agrees in writing.
+
+6. Contributions
+
+If you submit a contribution to the Licensor for inclusion in the Software, you grant the Licensor a perpetual,
+worldwide, non-exclusive, royalty-free, irrevocable licence to use, copy, modify, distribute and sublicense it
+under any terms, including this licence and commercial terms, and you confirm you have the right to do so.
+
+7. Ending
+
+7.1 If you use the Software in breach of this licence, your rights under it end. If the Licensor gives you
+notice of the breach and you stop within 30 days, your rights are restored, once. A later breach of the same kind
+ends them permanently.
+
+7.2 Each version of the Software is offered under the version of this licence it was released with. The
+Licensor may release later versions under other terms; that does not take away rights you already have in the
+versions you received.
+
+8. No warranty, limited liability
+
+As far as the law allows, the Software comes as is, without any warranty or condition, and the Licensor will not be
+liable to you for any damages arising out of this licence or the use of the Software, under any kind of legal
+claim.
+
+9. Definitions and law
+
+"The Software" means the software the Licensor makes available under this licence, including any part of it. "You"
+means the individual or entity agreeing to this licence, and for an entity includes its Affiliates where this
+licence says so.
+
+This licence is governed by the laws of the State of Delaware, USA, without regard to its conflict-of-laws rules. Any
+dispute arising from it will be heard in the state or federal courts located in Delaware.

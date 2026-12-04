@@ -1,0 +1,31 @@
+[Unit]
+Description=Multiplet controller, its link to the control plane, and the local admin API
+After=network-online.target multiplet-host.service
+Wants=network-online.target multiplet-host.service
+RequiresMountsFor={projects}
+
+[Service]
+{affinity}Slice=multiplet.slice
+User={user}
+WorkingDirectory={workdir}
+Environment=MALLOC_ARENA_MAX=2
+ExecStart={console_command}
+{credential}CPUWeight=1000
+# No capability: the files guests write (any owner, any mode, e.g. mkstemp's 0600) are
+# opened by multiplet-host, confined to the fleet's exports, and passed back over its
+# socket. A read bug here reaches only this account's files.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths={state}
+PrivateTmp=yes
+ProtectHome={protect_home}
+# AF_NETLINK: reading the node's own network addresses for exposure checks.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

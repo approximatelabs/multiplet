@@ -1,0 +1,49 @@
+# Fleet file scenario 05 two rival teams on separate sub-networks, sharing one benchmark service.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: rival-teams
+spec:
+  command: >-
+    Two teams each build a key-value store that passes /shared/spec.md. The
+    benchmark service (address in /fleet/vms.json, port 9000) scores
+    submissions. Keep your team's work in your team's folder (/north or /south).
+    The organizer announces scores.
+  images:
+    bench: {setup: ./bench-setup.sh}
+  vms:
+    - name: bench
+      image: bench
+      vcpu: 4
+      memoryMiB: 8192
+      startup: ./bench-start.sh
+  agents:
+    - {name: north-build, count: 6}
+    - {name: north-test, count: 2}
+    - {name: south-build, count: 6}
+    - {name: south-test, count: 2}
+    - name: organizer
+      vm: {cpuQuota: 0.25, memoryMiB: 1024}   # volumes mount on VMs only
+      prompt: Poll the benchmark, keep the scoreboard in your notes, announce scores every 30 minutes.
+  storage:
+    shared: {access: {read: all}, seed: ./spec}
+    north: {access: {write: [north-build, north-test], read: [organizer]}}
+    south: {access: {write: [south-build, south-test], read: [organizer]}}
+  network:
+    default: {peers: none}
+    groups:
+      north-build: &north {peers: [north-build, north-test]}
+      north-test: *north
+      south-build: &south {peers: [south-build, south-test]}
+      south-test: *south
+      bench:
+        expose:
+          - {port: 9000, to: [north-build, north-test, south-build, south-test, organizer]}
+  permissions:
+    groups:
+      north-build: &north-msg {message: [north-build, north-test, organizer]}
+      north-test: *north-msg
+      south-build: &south-msg {message: [south-build, south-test, organizer]}
+      south-test: *south-msg
+      organizer: {message: all}
+  lifetime: {seconds: 21600, warnings: [1800]}

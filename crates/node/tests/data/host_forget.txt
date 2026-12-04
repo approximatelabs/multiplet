@@ -1,0 +1,41 @@
+route other operation driver error driver request: missing field `spec`
+route no action driver error driver request: missing field `action`
+route numeric action driver error driver request: invalid type: number, expected string or map
+route list driver error invalid driver protocol
+route text driver error invalid driver protocol
+erase wrong protocol driver error invalid driver protocol
+erase no protocol driver error invalid driver protocol
+erase no fleet driver error driver request: missing field `fleet`
+erase numeric fleet driver error driver request: invalid type: number, expected a string
+erase no uid error invalid fleet storage identity
+erase bad uid error invalid verification identity
+erase bad fleet error invalid verification identity
+erase other workspace error invalid fleet storage identity
+erase no workspace driver error driver request: missing field `workspace`
+erase numeric workspace driver error driver request: invalid type: number, expected path string
+erase no dry_run error invalid fleet storage preview
+erase text dry_run driver error driver request: invalid type: string "true", expected a boolean
+erase numeric dry_run driver error driver request: invalid type: number, expected a boolean
+erase unfenced error fleet deletion has not fenced its writers
+erase dry {"uid":"f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1","records":{"effects":0,"model_admission":0,"allocations":0,"transitions":0,"grants":0,"demands":0,"waiters":0},"record_bytes":0,"former":["jobs/j1","jobs/j2","resource-reclaim/f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"],"files":8,"bytes":178}
+erase dry no uid {"uid":"","records":{"effects":0,"model_admission":0},"record_bytes":0,"former":["jobs/j1"],"files":5,"bytes":121}
+tree after dry 13
+verify before {"clean":false,"remaining":[{"path":"<dir>/state/run-archives/0190aaaa-0000-7000-8000-00000000f001","reason":"former path still present"},{"path":"<dir>/host/jobs/j1","reason":"former path still present"}]}
+erase {"forgotten":true,"former":["jobs/j1","jobs/j2","resource-reclaim/f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"]}
+left ["host/allocation.lock", "host/disk-quota/lock", "host/forget.lock", "host/jobs/j3/request.json", "host/resources.sqlite", "platform.json", "state/project-locks/9faadbcb6176b034b455ffae6bc77809fc383ce382f8ae60adcaa3b0567f3a1f.writers", "state/projects/0190aaaa-0000-7000-8000-00000000f002/keep"]
+erase again {"forgotten":true,"former":["resource-reclaim/f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"]}
+verify former {"clean":true,"remaining":[]}
+verify no former {"clean":true,"remaining":[]}
+verify former text driver error driver request: invalid type: string "jobs/j1", expected a sequence
+verify former numbers driver error driver request: invalid type: number, expected a string
+verify former outside error unknown host staging entry ../state
+verify wrong protocol driver error invalid driver protocol
+seams ["run_storage.request {\"action\":\"delete\",\"work\":\"<dir>/state/projects/0190aaaa-0000-7000-8000-00000000f001\",\"fleet\":\"0190aaaa-0000-7000-8000-00000000f001\"}", "nfs.stop {\"uid\":\"f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1\",\"work\":\"<dir>/state/projects/0190aaaa-0000-7000-8000-00000000f001\"}", "exportfs.release {\"path\":\"<dir>/state/projects/0190aaaa-0000-7000-8000-00000000f001\"}", "exportfs.release {\"path\":\"<dir>/state/run-archives/0190aaaa-0000-7000-8000-00000000f001\"}", "run_storage.request {\"action\":\"delete\",\"work\":\"<dir>/state/projects/0190aaaa-0000-7000-8000-00000000f001\",\"fleet\":\"0190aaaa-0000-7000-8000-00000000f001\"}", "nfs.stop {\"uid\":\"f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1\",\"work\":\"<dir>/state/projects/0190aaaa-0000-7000-8000-00000000f001\"}"]
+audit default archive {"clean":true,"remains":[],"marker":[],"files":9,"bytes":94297}
+audit archive root {"clean":false,"remains":[{"path":"<dir>/saved/0190aaaa-0000-7000-8000-00000000f001","reason":"former path still present"}],"marker":["<dir>/saved/0190aaaa-0000-7000-8000-00000000f001/x"],"files":10,"bytes":94303}
+audit empty archive {"clean":true,"remains":[],"marker":[],"files":9,"bytes":94297}
+audit empty root {"clean":true,"remains":[],"marker":[],"files":9,"bytes":94297}
+audit archive true error archive settings: invalid type: boolean `true`, expected struct Stated
+audit archive false error archive settings: invalid type: boolean `false`, expected struct Stated
+audit no host root error platform config: missing field `hostRoot`
+audit numeric control root error platform config: invalid type: number, expected path string

@@ -1,0 +1,17 @@
+# Fleet file scenario 21 internet with full traffic capture for audit.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: audited
+spec:
+  command: Research current pricing for the vendors in /shared/vendors.csv; cite every source.
+  agents:
+    - name: researcher
+      count: 16
+  storage:
+    shared: {seed: ./vendors}
+  network:
+    default:
+      egress: internet
+      capture: content
+  lifetime: {seconds: 7200}

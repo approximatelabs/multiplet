@@ -1,0 +1,16 @@
+.runtime/
+.state/
+target/
+**/runtime/affordance/target/
+# Exact upstream dependency cache and composed deployment views. Product apps
+# live under node/apps; dependency identity is affordance.lock.json.
+node/runtime/affordance/
+node/runtime/views/
+node/runtime/tokenizers/
+node/runtime/affordance.provenance.json
+*.pdf
+node_modules/
+worktrees/
+.env
+.env.*
+spec/tla/*_TTrace_*

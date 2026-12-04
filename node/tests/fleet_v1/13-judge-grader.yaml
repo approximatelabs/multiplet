@@ -1,0 +1,45 @@
+# Fleet file scenario 13 solver groups plus a judge group with special permissions.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: judged
+spec:
+  command: >-
+    Teams of four solve the problem in /shared/problem.md. Work in /work (your
+    team's folder). The judges score each team's /work/final/ and post scores
+    in /scores.
+  agents:
+    - {name: solver-a, count: 4}
+    - {name: solver-b, count: 4}
+    - {name: solver-c, count: 4}
+    - {name: solver-d, count: 4}
+    - name: judge
+      count: 2
+      model: deepseek
+      vm: {memoryMiB: 4096}
+      prompt: >-
+        You grade. Every 30 minutes read /work/<group>/final/, score it against
+        /shared/rubric.md, write /scores/<group>.json and message the group.
+  storage:
+    shared: {seed: ./problem, access: {read: all}}
+    work:
+      scope: group
+      access: {write: [solver-a, solver-b, solver-c, solver-d], read: [judge]}
+    scores: {access: {write: [judge], read: [solver-a, solver-b, solver-c, solver-d]}}
+  permissions:
+    groups:
+      solver-a: &solver {message: [group, judge]}
+      solver-b: *solver
+      solver-c: *solver
+      solver-d: *solver
+      judge: {message: all, inspect: [solver-a, solver-b, solver-c, solver-d]}
+  apps:
+    channels:
+      config:
+        fullFleetChannel: false
+        channels:
+          - {name: team-a, groups: [solver-a]}
+          - {name: team-b, groups: [solver-b]}
+          - {name: team-c, groups: [solver-c]}
+          - {name: team-d, groups: [solver-d]}
+  lifetime: {seconds: 14400}

@@ -1,0 +1,34 @@
+# Fleet file scenario 31 a model-free inline app as a fleet service (the 2D world), 1024 residents.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: spatial
+spec:
+  command: >-
+    Explore this shared 2D world. Introduce yourself aloud to nearby agents,
+    move around, and work out an interesting way to organize together.
+  model: deepseek
+  lifetime: {mode: manual}
+  apps:
+    world:
+      kind: service
+      machine: none
+      entry: World
+      config: {width: 32, height: 32, radius: 3}
+      code: |-
+        export function World({config}) {
+          const [positions, setPositions] = useState({}, "positions");
+          useEvent("spatial_op", async p => { /* move, look, say: see spatial-inline.yaml */ });
+          return <box label="world">{JSON.stringify(positions)}</box>;
+        }
+    session:
+      entry: Resident
+      code: |-
+        import { SessionContext } from "@affordance/multiplet/session.tsx";
+        export function Resident(props) { /* walk, say, remember, wait: see spatial-inline.yaml */ }
+  agents:
+    - name: resident
+      count: 1024
+      vm: {cpuQuota: 0.1, cpuLimit: 0.1, memoryMiB: 512}
+  storage:
+    shared: {}

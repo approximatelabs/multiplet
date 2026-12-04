@@ -1,0 +1,24 @@
+# Fleet file scenario 15 configuring the channel hub, the model-free app that runs by default.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: hub-config
+spec:
+  command: Design and build the game in /shared/pitch.md.
+  agents:
+    - name: lead
+      members: [astrid, marco]
+    - {name: artist, count: 6, naming: common-names}
+    - {name: builder, count: 24, naming: common-names}
+  apps:
+    channels:
+      enabled: true                # default; false removes the channel tools
+      config:
+        fullFleetChannel: false
+        allow: [list, join]        # agents may list and join, not create or leave
+        channels:
+          - {name: leads, members: [astrid, marco]}
+          - {name: builders, groups: [builder, lead]}
+          - {name: ring, modulo: 5}
+          - {name: crew, per: group}   # one channel per agent group: crew-lead, crew-artist, ...
+  lifetime: {seconds: 10800}

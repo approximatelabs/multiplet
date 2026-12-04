@@ -1,0 +1,42 @@
+[package]
+name = "multiplet-disk"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+description = "Disk quotas and VM image management"
+publish = false
+
+[lib]
+name = "multiplet_disk"
+path = "src/lib.rs"
+
+[dependencies]
+multiplet-config = { path = "../config" }
+multiplet-kernel = { path = "../kernel" }
+meter = { package = "multiplet-meter", path = "../meter" }
+indexmap = { version = "2", features = ["serde"] }
+libc = "0.2"
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
+sha2 = "0.10"
+hex = "0.4"
+tempfile = "3"
+serde = { version = "1", features = ["derive"] }
+# Keep registry traversal order and the precision of persisted timestamps.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "arbitrary_precision"] }
+
+[dev-dependencies]
+hostbase = { package = "multiplet-hostbase", path = "../hostbase" }
+nodecore = { package = "multiplet-nodecore", path = "../nodecore" }
+multiplet-controller = { path = "../controller" }
+store = { package = "multiplet-store", path = "../store", features = ["testing"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+driver = { package = "multiplet-driver", path = "../driver", features = ["testing"] }
+multiplet-hostmisc = { path = "../hostmisc" }
+resources = { package = "multiplet-resources", path = "../resources" }
+
+[[bin]]
+name = "multiplet-nfs-sealed"
+path = "src/bin/multiplet-nfs-sealed.rs"

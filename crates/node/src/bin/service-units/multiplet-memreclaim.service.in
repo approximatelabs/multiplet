@@ -1,0 +1,16 @@
+[Unit]
+Description=Multiplet node memory reclaimer (balloon reclaim and preemption)
+After=multiplet-host.service
+
+[Service]
+{affinity}Slice=multiplet.slice
+Type=simple
+WorkingDirectory={reclaim_workdir}
+ExecStart={reclaim_command}
+CPUWeight=1000
+Restart=on-failure
+RestartSec=5
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+# Fleet file scenario 12 a hybrid fleet: a local open-weights model and a hosted API model.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: hybrid
+spec:
+  command: Solve as many problems in /shared/problems/ as you can; write answers to /shared/answers/.
+  model: glm
+  agents:
+    - name: local
+      count: 64
+      vm: {cpuQuota: 0.5, memoryMiB: 2048}
+    - name: hosted
+      count: 8
+      model: openrouter-frontier
+      prompt: You get the problems the local agents mark as stuck in /shared/stuck.md.
+  storage:
+    shared: {seed: ./problems}
+  lifetime: {seconds: 7200}

@@ -1,0 +1,143 @@
+Node orchestration: responsibilities and concurrency
+===================================================
+
+Controller is the fleet lifecycle coordinator and composition root. It orders
+reconciliation, accepts commands, and commits intent, operation receipts,
+observed lifecycle and usage together. It delegates work to explicit components
+in the orchestration module (`crates/controller/src/orchestration/`). Components receive explicit collaborators and
+narrow callbacks rather than a controller context object.
+
+The execution-authority contract is unchanged. See execution-authority.txt for
+owned constraints, grants, local enforcement, receipts and migration.
+
+Responsibility map
+------------------
+NodePlatform
+  Loads platform inputs, computes demand with the host placement formula, and
+  caches image-input digests. A configured unreadable platform is an error.
+  Simulation retains its zero host-overhead behavior. Expensive hashing is
+  warmed before entering mutation/build transactions.
+
+FleetViews
+  Decodes stored fleet rows and adds control, funding and recovery views.
+  get() may sample managed physical usage; list()/rows() use database counters
+  and batched settings. rows() lets projection inspect change signatures without
+  decoding unrelated historical specs. These are read models, never intent.
+
+CapacityReservations
+  Validates capacity and computes observed plus uncertain in-flight charges,
+  host totals and NUMA headroom. check() evaluates a start; possible()
+  determines whether a queue candidate could fit on an otherwise empty host.
+  It does not reserve work or change phase. The controller freezes a successful
+  admission under the same writer lock as the capacity check.
+
+OperationJournal
+  Freezes operation identity, inputs, revision and permission in the caller's
+  transaction. Idempotency lookup, context capture and insert are inseparable.
+  request() reconstructs delivery from those saved inputs. receipt_superseded()
+  classifies stale effects without changing lifecycle or erasing their evidence.
+
+AuthorityPublications
+  Delivers the durable control outbox to host authority projections and records
+  publication/enforcement progress. Fleet policy and shared-build policy both
+  use it. The dirty set is an optimization: retry_pending() recovers committed
+  work after a crash without depending on process memory.
+
+WorkspaceProjection
+  Detects changed fleet views and journal heads, serializes folder publication,
+  and backfills workspaces within a bounded tick budget. Only fleet names cross
+  the selection/publication boundary. Current state is re-read after acquiring
+  the folder lock; an old queued target cannot publish a saved stale revision.
+  The process-shared ProjectionState cache is protected by the writer lock.
+  It is disposable and never grants execution permission.
+
+ImageBuilds
+  Owns the independent shared image lifecycle: content tags, the tag queue,
+  setup inputs, durable build attempts, standalone bounded authority, provider
+  dispatch, retirement and provenance. A build's original payer/attempt is
+  independent of its consumers. A pending poll reuses the accepted operation
+  and allowance. Fleet preparation still belongs to Controller: it waits for
+  these tags, installs fleet-specific copies, and advances the fleet lifecycle.
+
+Effects below the controller remain in the driver and host crates: VM/harness operations,
+resource backing, command admission, local guard, physical meters and receipts.
+The control plane remains a separate program using the node API. This package
+does not introduce a second scheduler, observer thread or policy authority.
+
+Transaction and lock ownership
+------------------------------
+1. Fleet intent and command acceptance
+   Controller holds the reentrant per-instance/thread writer gate backed by
+   Store.locked(). SQLite commits the revision/constraint, accepted request
+   anchor, frozen operation and outbox as appropriate. Preflight and provider
+   waits stay outside this gate; mutable preflight inputs are rechecked on commit.
+
+2. Admission
+   Controller re-reads the fleet and capacity, evaluates reservations, and
+   commits the starting phase plus frozen operation without releasing the gate.
+   A capacity replacement cannot interleave with that reservation. Pending or
+   failed effects retain conservative charges until resolution/retirement.
+   Lowering a budget preserves commitments and permits shrinking reconciles.
+
+3. Provider delivery
+   Controller marks an attempt, releases the writer gate, publishes authority,
+   validates permission and calls the provider. Pending, dependency outage,
+   revocation, capacity rejection and provider failure have separate handling.
+   The result is validated against current authority, then committed with its
+   recovery, observed revision and usage changes in one writer transaction.
+   A superseded result cannot advance lifecycle or clear recovery restrictions.
+
+4. Authority publication
+   AuthorityPublications reads the committed outbox, performs filesystem/host
+   admission work outside the writer gate, then briefly takes it to record the
+   acknowledgment. Publication fencing does not prove physical retirement.
+   Per-scope effect gates in nodecore/src/authority.rs remain the host admission boundary.
+
+5. Workspace publication
+   Under the writer gate, baseline/change detection selects names. After
+   release, WorkspaceProjection acquires one folder lock, reads current state
+   and syncs the workspace. It releases that lock before briefly reacquiring
+   the writer gate to remember progress, conditional on unchanged live inputs.
+   No writer waits on a folder lock while retaining the global gate.
+
+The controller's mutation context publishes authority before workspace views.
+A failed publication/projection leaves durable accepted state for replay/repair;
+it does not retroactively turn an accepted request into a known refusal.
+
+Reconciliation order
+--------------------
+The controller keeps the meaningful order visible in tick():
+  host facts / local retirement -> pending authority -> accounting -> pending
+  operation resolution -> lifetime/stop -> interventions -> shared builds ->
+  fleet preparation -> admission -> bounded observation -> newly queued
+  recovery operations -> bounded workspace backfill.
+
+Accepted lifecycle work precedes health sampling. Observation can enqueue
+recovery for the same tick without re-entering earlier retry backoff. Slow
+provider/filesystem work does not acquire a broader lock simply because it
+moved into a component.
+
+Change guidance
+---------------
+Put new lifecycle decisions and their atomic state transitions in Controller.
+Put reusable reservation arithmetic in CapacityReservations and physical host
+effects in the driver. Extend the authority contract for new restrictions;
+do not have a view, build queue or delivery worker edit customer intent.
+
+Preserve frozen logical operation identity across uncertain delivery. Keep
+receipt application and the state/accounting it proves in the same transaction.
+Add evidence for a new concurrency or failure boundary rather than asserting
+private helper call order. Existing API/HTTP, recovery, billing, contention and
+responsiveness checks should continue to exercise the public behavior.
+
+Read boundaries and entry point
+-------------------------------
+The node crate's handlers own the control plane's node HTTP contract: parameters,
+fleet resolution, pagination and status codes. Nodecore owns the read models
+it shares with the operator CLI (overview, inspect, observed agents, lifecycle
+timings), transcript media validation and bounded access to files, journals,
+traces and blobs.
+These readers do not grant authority or perform lifecycle effects.
+
+The checkout launcher is the repository-root multiplet. Its node operator
+commands and the installed console use the multiplet-node binary.

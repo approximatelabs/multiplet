@@ -1,0 +1,13 @@
+[Unit]
+Description=Per-machine SSH host keys
+DefaultDependencies=no
+After=local-fs.target
+Before=ssh.service ssh.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sockets.target

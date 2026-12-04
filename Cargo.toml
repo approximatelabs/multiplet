@@ -1,0 +1,18 @@
+# One Cargo workspace for every crate under crates/: one lock file, one target directory,
+# each dependency built once for all of them.
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["crates/nodecore/vendor/libsqlite3-sys"]
+
+[workspace.package]
+license-file = "LICENSE"
+repository = "https://github.com/approximatelabs/multiplet"
+homepage = "https://multiplet.ai"
+
+[patch.crates-io]
+libsqlite3-sys = { path = "crates/nodecore/vendor/libsqlite3-sys" }
+
+# The 4 s CPU limit applies in debug builds, including the full animated WebP replay.
+[profile.dev.package.image-webp]
+opt-level = 2

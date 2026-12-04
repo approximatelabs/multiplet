@@ -1,0 +1,20 @@
+# Fleet file scenario 28 a list of agents, each with its own prompt (a review panel).
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: review-panel
+spec:
+  command: Review the design in /shared/design.md and agree on a ranked list of changes in /shared/verdict.md.
+  agents:
+    - name: panel
+      vm: {cpuQuota: 0.25, memoryMiB: 1024}   # a VM so they can read /shared
+      prompt: You are one of five reviewers. Argue from your perspective; concede when shown wrong.
+      members:
+        - {name: security, prompt: You care about attack surface and secrets handling.}
+        - {name: operator, prompt: You run this in production at 3 a.m.; you care about failure modes.}
+        - {name: newcomer, prompt: You joined last week; you care about whether it can be understood.}
+        - {name: finance, prompt: You care about cost per request and capacity planning.}
+        - {name: user, prompt: You only care about what the end user sees.}
+  storage:
+    shared: {seed: ./design}
+  lifetime: {seconds: 3600}

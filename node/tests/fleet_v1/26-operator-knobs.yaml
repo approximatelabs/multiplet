@@ -1,0 +1,25 @@
+# Fleet file scenario 26 operator-only and capability-gated knobs in one place.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: operator-run
+spec:
+  command: Run the nightly regression sweep in /shared/sweep and file results in /shared/out.
+  priority: 50
+  vms:
+    - name: dashboard
+      memoryMiB: 2048
+      startup: ./dashboard.sh
+  agents:
+    - name: runner
+      count: 32
+      model: {name: glm, adapter: regression-triage}
+      vm: {memoryMiB: 4096, memoryLimitMiB: 8192}
+  storage:
+    shared: {seed: ./sweep}
+  network:
+    groups:
+      dashboard:
+        publish:
+          - {port: 3000, hostIP: 192.0.2.10, hostPort: 23000}
+  lifetime: {seconds: 28800}

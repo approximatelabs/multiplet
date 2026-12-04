@@ -1,0 +1,1 @@
+{"at":1795551572.844,"request_id":"610d1f65-3808-4bc8-8b7e-82173664424f-0-0","client":"alice","tag":null,"data":{"result":{"Ok":[200,{"id":"x","object":"chat.completion","model":"local","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hello"}}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}]},"seconds":0.005353493}}

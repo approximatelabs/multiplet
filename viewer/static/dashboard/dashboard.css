@@ -1,0 +1,24 @@
+:root { color-scheme: light dark; --fg: #1d1f23; --muted: #6b7078; --line: #d9dce1; --accent: #3b5bdb; --bad: #c92a2a; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e4e6ea; --muted: #9aa0a8; --line: #33373d; --accent: #7c96ff; --bad: #ff6b6b; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: var(--fg); }
+.top { display: flex; gap: 16px; align-items: center; padding: 10px 20px; border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; color: inherit; text-decoration: none; }
+.brand i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); margin-right: 6px; }
+.where, .asof, small { color: var(--muted); }
+.asof { margin-left: auto; }
+main { padding: 16px 20px; max-width: 1200px; }
+h1 { font-size: 20px; margin: 0 16px 0 0; } h2 { font-size: 15px; margin: 24px 0 8px; }
+.row { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+table { width: 100%; border-collapse: collapse; } th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td small { display: block; font-size: 11px; }
+a { color: var(--accent); }
+input, select, textarea, button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; }
+textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 13px; }
+button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; } button.danger { color: var(--bad); border-color: var(--bad); }
+button.link { border: 0; color: var(--muted); }
+pre { white-space: pre-wrap; font-size: 12px; background: rgba(127,127,127,.08); padding: 8px; border-radius: 4px; max-height: 320px; overflow: auto; }
+.pill { border: 1px solid var(--line); border-radius: 10px; padding: 1px 8px; color: var(--muted); }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px 16px; }
+.facts div { display: flex; flex-direction: column; } .facts b { font-weight: 500; color: var(--muted); font-size: 12px; }
+.err { color: var(--bad); }

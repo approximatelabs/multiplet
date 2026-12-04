@@ -1,0 +1,141 @@
+{
+  "about": "Standard agent units for fleet spec bodies. spec::units::standard_units must return these values. Group bindings expand like spec::fleet::bind (oneToOne, packed with perVm, roundRobin, none or null); an agent without a VM is 1 unit; prompt and app do not affect unit counts.",
+  "vectors": [
+    {
+      "name": "one standard VM shared by 8 agents is 8 units",
+      "spec": {
+        "vms": [{"id": "big", "image": "worker", "vcpu": 1, "memoryMiB": 2048}],
+        "agents": [
+          {"id": "a0", "vm": "big"}, {"id": "a1", "vm": "big"}, {"id": "a2", "vm": "big"}, {"id": "a3", "vm": "big"},
+          {"id": "a4", "vm": "big"}, {"id": "a5", "vm": "big"}, {"id": "a6", "vm": "big"}, {"id": "a7", "vm": "big"}
+        ]
+      },
+      "units": 8
+    },
+    {
+      "name": "a 16x VM shared by 8 agents is 16 units",
+      "spec": {
+        "vms": [{"id": "big", "image": "worker", "vcpu": 16, "memoryMiB": 32768}],
+        "agents": [
+          {"id": "a0", "vm": "big"}, {"id": "a1", "vm": "big"}, {"id": "a2", "vm": "big"}, {"id": "a3", "vm": "big"},
+          {"id": "a4", "vm": "big"}, {"id": "a5", "vm": "big"}, {"id": "a6", "vm": "big"}, {"id": "a7", "vm": "big"}
+        ]
+      },
+      "units": 16
+    },
+    {
+      "name": "oneToOne groups of 2x VMs",
+      "spec": {
+        "vmGroups": [{"name": "worker", "count": 4, "template": {"image": "worker", "vcpu": 2, "memoryMiB": 4096}}],
+        "agentGroups": [{"name": "agent", "count": 4, "binding": {"vmGroup": "worker", "mode": "oneToOne"}}]
+      },
+      "units": 8
+    },
+    {
+      "name": "a VM with no agents pays its multiplier; an unbound agent pays 1",
+      "spec": {
+        "vms": [{"id": "db", "image": "worker", "vcpu": 1, "memoryMiB": 8192}],
+        "agents": [{"id": "solo", "vm": null}]
+      },
+      "units": 5
+    },
+    {
+      "name": "fractional cpuQuota still pays the 1-unit agent minimum",
+      "spec": {
+        "vmGroups": [{"name": "worker", "count": 3, "template": {"image": "worker", "cpuQuota": 0.25, "memoryMiB": 768}}],
+        "agentGroups": [{"name": "agent", "count": 3, "binding": {"vmGroup": "worker", "mode": "oneToOne"}}]
+      },
+      "units": 3
+    },
+    {
+      "name": "priced by cpuQuota: vcpu and cpuLimit bursting are free",
+      "spec": {
+        "vmGroups": [{"name": "worker", "count": 2, "template": {"image": "worker", "vcpu": 16, "cpuQuota": 1, "cpuLimit": 16, "memoryMiB": 2048}}],
+        "agentGroups": [{"name": "agent", "count": 2, "binding": {"vmGroup": "worker", "mode": "oneToOne"}}]
+      },
+      "units": 2
+    },
+    {
+      "name": "an omitted vcpu is derived from cpuLimit",
+      "spec": {
+        "vmGroups": [{"name": "worker", "count": 1, "template": {"image": "worker", "cpuLimit": 3.5, "memoryMiB": 512}}],
+        "agentGroups": [{"name": "agent", "count": 1, "binding": {"vmGroup": "worker", "mode": "oneToOne"}}]
+      },
+      "units": 4
+    },
+    {
+      "name": "memoryLimitMiB burst RAM is not priced",
+      "spec": {
+        "vmGroups": [{"name": "worker", "count": 2, "template": {"image": "worker", "memoryMiB": 4096, "memoryLimitMiB": 16384}}],
+        "agentGroups": [{"name": "agent", "count": 2, "binding": {"vmGroup": "worker", "mode": "oneToOne"}}]
+      },
+      "units": 4
+    },
+    {
+      "name": "two agents share a 4x VM next to a lone standard VM",
+      "spec": {
+        "vms": [
+          {"id": "pair", "image": "worker", "vcpu": 4, "memoryMiB": 2048},
+          {"id": "lone", "image": "worker", "memoryMiB": 1024}
+        ],
+        "agents": [{"id": "a", "vm": "pair"}, {"id": "b", "vm": "pair"}, {"id": "c", "vm": "lone"}]
+      },
+      "units": 5
+    },
+    {
+      "name": "packed: 2 agents on each 4x VM pay 2 each",
+      "spec": {
+        "vmGroups": [{"name": "worker", "count": 2, "template": {"image": "worker", "vcpu": 4, "memoryMiB": 2048}}],
+        "agentGroups": [{"name": "agent", "count": 4, "binding": {"vmGroup": "worker", "mode": "packed", "perVm": 2}}]
+      },
+      "units": 8
+    },
+    {
+      "name": "packed leaves later VMs empty, and an empty VM pays its multiplier",
+      "spec": {
+        "vmGroups": [{"name": "worker", "count": 3, "template": {"image": "worker", "memoryMiB": 1024}}],
+        "agentGroups": [{"name": "agent", "count": 2, "binding": {"vmGroup": "worker", "mode": "packed", "perVm": 2}}]
+      },
+      "units": 4
+    },
+    {
+      "name": "roundRobin: 3 agents over two 3x VMs",
+      "spec": {
+        "vmGroups": [{"name": "worker", "count": 2, "template": {"image": "worker", "vcpu": 3, "memoryMiB": 1024}}],
+        "agentGroups": [{"name": "agent", "count": 3, "binding": {"vmGroup": "worker", "mode": "roundRobin"}}]
+      },
+      "units": 6
+    },
+    {
+      "name": "mode none: agents without a VM pay 1 each next to an unused 2x VM",
+      "spec": {
+        "vmGroups": [{"name": "spare", "count": 1, "template": {"image": "worker", "memoryMiB": 4096}}],
+        "agentGroups": [{"name": "agent", "count": 3, "binding": {"mode": "none"}}]
+      },
+      "units": 5
+    },
+    {
+      "name": "agents without a VM pay 1 whatever their app or prompt",
+      "spec": {
+        "agents": [{"id": "a", "vm": null, "app": "session", "prompt": "Plan."}, {"id": "b", "vm": null, "app": "reviewer"}],
+        "agentGroups": [{"name": "critic", "count": 2, "binding": null, "prompt": "Criticize."}]
+      },
+      "units": 4
+    },
+    {
+      "name": "heterogeneous: a 4x builder VM with its own image next to packed standard workers",
+      "spec": {
+        "images": {"big": {"base": "golden"}, "small": {"base": "golden"}},
+        "vmGroups": [
+          {"name": "builder", "count": 1, "template": {"image": "big", "vcpu": 4, "memoryMiB": 8192}},
+          {"name": "worker", "count": 3, "template": {"image": "small", "cpuQuota": 0.5, "memoryMiB": 1024}}
+        ],
+        "agentGroups": [
+          {"name": "builder", "count": 1, "binding": {"vmGroup": "builder", "mode": "oneToOne"}},
+          {"name": "worker", "count": 6, "binding": {"vmGroup": "worker", "mode": "packed", "perVm": 2}}
+        ]
+      },
+      "units": 10
+    }
+  ]
+}

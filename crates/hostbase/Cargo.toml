@@ -1,0 +1,28 @@
+[package]
+name = "multiplet-hostbase"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+description = "What the driver and the crates under it share: the host protocol JSON helpers, structured error, OS helpers, and shared records."
+publish = false
+
+[lib]
+name = "hostbase"
+path = "src/lib.rs"
+
+[dependencies]
+kernel = { package = "multiplet-kernel", path = "../kernel" }
+libc = "0.2"
+num-bigint = "0.4"
+num-traits = "0.2"
+zmij = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order", "float_roundtrip", "raw_value"] }
+spec = { package = "multiplet-spec", path = "../spec" }
+multiplet-config = { path = "../config" }
+regex = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,7 @@
+[Unit]
+Description=Multiplet: services, VMs, harnesses and host services of this node
+Before=slices.target
+
+[Slice]
+MemoryAccounting=yes
+{limit}

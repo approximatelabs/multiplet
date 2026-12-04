@@ -1,0 +1,24 @@
+{
+  "_comment": "Off-GPU dev platform: mock model backend, no GPU.",
+  "controlRoot": "/tmp/multiplet-dev/control",
+  "hostRoot": "/tmp/multiplet-dev/host",
+  "goldenImage": "/tmp/multiplet-dev/platform/golden.ext4",
+  "kernel": "/tmp/multiplet-dev/platform/vmlinux",
+  "firecracker": "/tmp/multiplet-dev/platform/firecracker",
+  "jailer": "/tmp/multiplet-dev/platform/jailer",
+  "guestBoot": "/tmp/multiplet-dev/app/platform/guest/agent-boot",
+  "harnessBinary": "/tmp/multiplet-dev/platform/agents",
+  "appView": "/tmp/multiplet-dev/app/runtime/views/multiplet/session.tsx",
+  "tokenizer": "/tmp/multiplet-dev/app/runtime/tokenizers/example-model.json",
+  "capacity": {
+    "cpu": 8,
+    "memoryMiB": 16384,
+    "vms": 16
+  },
+  "models": {
+    "default": {
+      "mode": "mock",
+      "name": "example-model"
+    }
+  }
+}

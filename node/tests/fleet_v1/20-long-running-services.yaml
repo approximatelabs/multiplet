@@ -1,0 +1,21 @@
+# Fleet file scenario 20 a long-running fleet with startup services on a service VM.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: always-on
+spec:
+  command: Keep the documentation site in /shared/site accurate as the code in /shared/src changes.
+  lifetime: {mode: manual}
+  images:
+    svc: {setup: ./install-services.sh}
+  vms:
+    - name: services
+      image: svc
+      vcpu: 2
+      memoryMiB: 8192
+      startup: ./start-services.sh     # search index + preview server
+  agents:
+    - name: writer
+      count: 16
+  storage:
+    shared: {seed: ./site}

@@ -1,0 +1,18 @@
+# Fleet file scenario 32 agents without VMs: pure conversation and messaging.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: brainstorm
+spec:
+  command: Generate 100 distinct product names for a sleep-tracking ring; agree on the top 10 by message.
+  agents:
+    - name: thinker
+      count: 64
+      vm: none
+      naming: common-names
+  apps:
+    channels:
+      config:
+        channels:
+          - {name: table, size: 8}
+  lifetime: {seconds: 1800}

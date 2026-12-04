@@ -1,0 +1,44 @@
+assets dry {"bytes":39,"files":2,"record_bytes":1244,"records":{"control_outbox":0,"events":0,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":1,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}
+assets dry stored none
+plain dry {"bytes":0,"files":0,"record_bytes":1300,"records":{"control_outbox":0,"events":1,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":2,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}
+plain dry stored none
+running dry error stop it first
+running dry stored none
+running error stop it first
+running stored none
+missing dry {"bytes":0,"files":0,"record_bytes":0,"records":{"control_outbox":0,"events":0,"fleets":0,"identities":0,"node_requests":0,"operations":0,"project_changes":0,"provider_affected":0,"retired_records":0,"revisions":0,"settings":0}}
+missing dry stored none
+missing ack error node scoped verification missing; previous forget has no verified inventory
+missing ack stored none
+assets refused error erasure in progress
+assets refused stored {"assets":["42ba7ad64890c8ea35e5124ad9e04e4e10ff6434efa89f11e4153933b1a07d45"],"builds":["img-c1"],"fleet":"0190aaaa-0000-7000-8000-00000000c001","host_paths":[["jobs/","-r\u00e9essai"]],"paths":[["fleet-control/",""],["secrets/",""],["archive-restores/",""]],"receipt":{"bytes":39,"files":2,"record_bytes":1244,"records":{"control_outbox":0,"events":0,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":1,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}},"uid":"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1","versions":[]}
+assets refused after lane error erasure in progress; last attempt: host has not confirmed fleet cleanup
+assets refused after lane stored {"assets":["42ba7ad64890c8ea35e5124ad9e04e4e10ff6434efa89f11e4153933b1a07d45"],"builds":["img-c1"],"error":"host has not confirmed fleet cleanup","fleet":"0190aaaa-0000-7000-8000-00000000c001","host_paths":[["jobs/","-r\u00e9essai"]],"paths":[["fleet-control/",""],["secrets/",""],["archive-restores/",""]],"receipt":{"bytes":39,"files":2,"record_bytes":1244,"records":{"control_outbox":0,"events":0,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":1,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}},"uid":"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1","versions":[]}
+assets pending error erasure in progress; last attempt: réindexation en cours
+assets pending stored {"error":"r\u00e9indexation en cours","fleet":"0190aaaa-0000-7000-8000-00000000c001","host_paths":[["jobs/","-r\u00e9essai"]],"paths":[["fleet-control/",""],["secrets/",""],["archive-restores/",""],["assets/42ba7ad64890c8ea35e5124ad9e04e4e10ff6434efa89f11e4153933b1a07d45"]],"receipt":{"bytes":39,"files":2,"record_bytes":1244,"records":{"control_outbox":0,"events":0,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":1,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}},"shared_settings_clean":true,"uid":"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1","verifying":true}
+assets dry verifying {"bytes":39,"files":2,"record_bytes":1244,"records":{"control_outbox":0,"events":0,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":1,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}
+assets dry verifying stored {"error":"r\u00e9indexation en cours","fleet":"0190aaaa-0000-7000-8000-00000000c001","host_paths":[["jobs/","-r\u00e9essai"]],"paths":[["fleet-control/",""],["secrets/",""],["archive-restores/",""],["assets/42ba7ad64890c8ea35e5124ad9e04e4e10ff6434efa89f11e4153933b1a07d45"]],"receipt":{"bytes":39,"files":2,"record_bytes":1244,"records":{"control_outbox":0,"events":0,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":1,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}},"shared_settings_clean":true,"uid":"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1","verifying":true}
+assets {"bytes":39,"files":2,"record_bytes":1244,"records":{"control_outbox":0,"events":0,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":1,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}
+assets stored {"receipt":{"bytes":39,"files":2,"record_bytes":1244,"records":{"control_outbox":0,"events":0,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":1,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}}
+assets again {"bytes":39,"files":2,"record_bytes":1244,"records":{"control_outbox":0,"events":0,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":1,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}
+assets again stored {"receipt":{"bytes":39,"files":2,"record_bytes":1244,"records":{"control_outbox":0,"events":0,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":1,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}}
+assets ack {"acknowledged":true,"scoped_verified":true,"verified":true}
+assets ack stored none
+assets after ack {"bytes":0,"files":0,"record_bytes":0,"records":{}}
+assets after ack stored none
+plain error erasure in progress
+plain stored {"assets":[],"builds":[],"fleet":"0190aaaa-0000-7000-8000-00000000c002","host_paths":[["jobs/","-r\u00e9essai"]],"paths":[["fleet-control/",""],["secrets/",""],["archive-restores/",""]],"receipt":{"bytes":0,"files":0,"record_bytes":1300,"records":{"control_outbox":0,"events":1,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":2,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}},"uid":"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2","versions":[]}
+plain while erasing error erasure in progress
+plain while erasing stored {"assets":[],"builds":[],"fleet":"0190aaaa-0000-7000-8000-00000000c002","host_paths":[["jobs/","-r\u00e9essai"]],"paths":[["fleet-control/",""],["secrets/",""],["archive-restores/",""]],"receipt":{"bytes":0,"files":0,"record_bytes":1300,"records":{"control_outbox":0,"events":1,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":2,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}},"uid":"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2","versions":[]}
+plain dry while erasing error erasure in progress
+plain dry while erasing stored {"assets":[],"builds":[],"fleet":"0190aaaa-0000-7000-8000-00000000c002","host_paths":[["jobs/","-r\u00e9essai"]],"paths":[["fleet-control/",""],["secrets/",""],["archive-restores/",""]],"receipt":{"bytes":0,"files":0,"record_bytes":1300,"records":{"control_outbox":0,"events":1,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":2,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}},"uid":"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2","versions":[]}
+plain after lane {"bytes":0,"files":0,"record_bytes":1300,"records":{"control_outbox":0,"events":1,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":2,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}
+plain after lane stored {"receipt":{"bytes":0,"files":0,"record_bytes":1300,"records":{"control_outbox":0,"events":1,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":2,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}}
+plain again {"bytes":0,"files":0,"record_bytes":1300,"records":{"control_outbox":0,"events":1,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":2,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}
+plain again stored {"receipt":{"bytes":0,"files":0,"record_bytes":1300,"records":{"control_outbox":0,"events":1,"fleets":1,"identities":0,"intents":0,"node_requests":0,"operations":0,"project_changes":2,"provider_affected":0,"retired_records":0,"revisions":1,"settings":0}}}
+older error erasure in progress
+older stored {"builds":[],"fleet":"0190aaaa-0000-7000-8000-00000000c004","host_paths":[],"paths":["secrets/0190aaaa-0000-7000-8000-00000000c004"],"receipt":{"bytes":6,"files":1,"record_bytes":9,"records":{"fleets":1}},"uid":"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4","versions":[]}
+older after lane {"bytes":6,"files":1,"record_bytes":9,"records":{"fleets":1}}
+older after lane stored {"receipt":{"bytes":6,"files":1,"record_bytes":9,"records":{"fleets":1}}}
+older secrets left false
+asset left false

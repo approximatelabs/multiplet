@@ -1,0 +1,95 @@
+The runtime (Affordance) uses only its standard pause/checkpoint interface (a fleet's
+stop asks the runtime to pause and checkpoint).
+Multiplet owns permission publication, expiry, process identity and causal
+receipts. Revocation waits for the captured process to stop; the command executor
+checks permissions before VM effects.
+
+Execution authority: operating and migrating a node
+==================================================
+
+Contract
+--------
+The spec is customer intent. Owned constraints are separate durable inputs:
+maintenance belongs to the operator; exhaustion to budget/lifetime limits;
+recovery to a VM/runtime; safety/cleanup to the host; compatibility to the runtime.
+Customer resume does not remove maintenance, recovery or host safety restrictions.
+Maintenance also closes node admission. maintenance-clear reopens it, unless the
+operator set a hold of their own (`multiplet node hold on`), which stays until
+`multiplet node hold off`.
+Every stop is a requested stop with a reason: the owner's, an operator's, a
+funding stop, or the node's own (lifetime, build_failed, start_failed,
+recovery_failed, disk_full, runtime_incompatible), each beside the latched
+constraint that gates it. Resume lifts the gates its owner may lift.
+
+Node control computes the effective decision. A control epoch identifies compatible
+execution permission; sequence identifies each changed publication. Compatible
+priority/lifetime edits preserve the epoch. Stop/resume cannot revive an old
+permission. Membership/resource dependencies have an additional layout digest;
+VM commands recheck the actual agent binding at their admission boundary.
+
+SQLite owns intent, operation inputs, request anchors and the publication outbox.
+execution-authority.json is a durable host projection, serialized with short
+per-scope effect admission (execution-authority.lock). lifecycle-intent.json and
+runtime-admission.json are its derivative gates. The projection, its lock and
+lifecycle-intent.json live in <controlRoot>/fleet-control/NAME (authority.home),
+outside the fleet's workspace and its disk quota. Do not edit
+any of these to operate a fleet. A publication
+acknowledgment fences new effects; it does not prove old work or resource charges
+have disappeared. A live native runtime must acknowledge its own incarnation.
+
+Host effects have immutable operation IDs/input digests, captured permissions,
+process boot/start identities and causal receipts. Late receipts remain evidence
+and cannot fulfill a newer grant. Cleanup may drain an old incarnation without
+permission to launch a replacement. Failed cleanup retains ownership/charges.
+A launcher records its own identity before exec; parent death before that handoff
+cannot leave a delayed unowned VM/harness. Process signaling uses PID descriptors.
+
+Use fleet GET/control and operation acknowledgment fields to distinguish accepted,
+recorded, enforced and effect_verified. Read every blocking cause and its owner.
+Configuration completion (for example extending a duration while stopped) is not
+execution completion. Private paths, PID identities and full internal effects
+remain outside public receipts.
+
+Spending and local guard
+-----------------------
+The existing funding lease is an adapter into the same decision path. Initial
+manual funding and request acceptance commit with the first bounded grant. A
+shared image build has its own scope, first enqueuer/payer, attempt identity and
+accepted setup allowance; stopping a consumer does not revoke another consumer's
+build. Setup resource charges remain owned until verified teardown.
+
+host_agent starts a local guard independently of controller reconciliation.
+It persists scopes and fences new commands before dispatching owned stop jobs
+when the accepted lifetime/spending/startup bound expires. Restarting the guard
+does not mint fresh time. HTTP token expiry is not fleet
+expiry. Missing, restored or malformed usage history blocks admission and
+settlement, while separately recorded cleanup facts may still retire hardware.
+Repair the history; never zero a counter to make a scope resumable.
+
+Physical counters record VM backing, harness membership, CPU updates and resource
+retirement, with integer cumulative agent/unit counters and a durable watermark.
+One service unit is the maximum of agent count and normalized VM resources:
+1 reserved CPU or 2048 MiB; VM minimum rounding follows the resource contract.
+These are usage facts, not prices. Each interval keeps its actual rate through
+resize. A boot/clock/counter discontinuity is reported as uncertainty.
+
+Repair
+------
+- Extend/top up an exhausted allowance, then explicitly resume. Other owners'
+  constraints remain. Resuming preserves the logical input; incompatible grants
+  receive a new physical operation/permission.
+- For recovery exhaustion, inspect the failed component, repair it and resume (a
+  degraded fleet's failed VM recovery: retry it). Other healthy components keep
+  their guarantees.
+- A fleet whose runtime contract changed starts its agents again on the current
+  runtime from its files when it resumes; a fleet stopped runtime_incompatible
+  cannot be resumed (restore the original pinned bundle to continue it).
+- For a host safety latch, explicitly stop the fleet, repair the cause and run
+  `multiplet node authority-reconcile NAME` through the operator API. It performs a new
+  cold retirement, requires exact nondecreasing physical usage, clears only the
+  host safety/cleanup constraints and records its retirement operation. It does
+  not resume, clear maintenance, erase a requested stop or reset usage. Follow
+  with an explicit resume once the remaining causes are resolved.
+- A projection newer than a restored controller database requires recovery of
+  the matching database/outbox history. Do not overwrite the newer projection.
+  Recover counter history from its durable backups/receipts before reconciliation.

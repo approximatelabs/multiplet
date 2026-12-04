@@ -1,0 +1,39 @@
+# Fleet file scenario 30 a minecraft-like shared world server plus player agents.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: world
+spec:
+  command: >-
+    Join the world server (host world, port 25565) with the client in
+    /shared/client. Build a village together; coordinate in your channels.
+  lifetime: {mode: manual}
+  images:
+    server: {setup: ./install-server.sh}
+    player: {setup: ./install-client.sh}
+  vms:
+    - name: world
+      image: server
+      vcpu: 8
+      memoryMiB: 16384
+      startup: ./start-server.sh
+  agents:
+    - name: player
+      count: 64
+      naming: random-readable
+      vm: {image: player, cpuQuota: 0.5, memoryMiB: 2048}
+  storage:
+    shared: {seed: ./client}
+  network:
+    default: {peers: none}
+    groups:
+      world:
+        expose:
+          - {port: 25565, to: [player]}
+        publish:                       # operator: spectators connect from the tailnet
+          - {port: 25565, hostIP: 192.0.2.10, hostPort: 25567}
+  apps:
+    channels:
+      config:
+        channels:
+          - {name: crew, size: 8}   # channels keep their own size rules (no teams in v1)

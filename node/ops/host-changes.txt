@@ -1,0 +1,6 @@
+/etc/systemd/system/multiplet.slice: a top-level slice beside system.slice for every Multiplet service, VM, harness and host service; MemoryMax multipletMemoryMiB (default capacity.memoryMiB + hostReserveMiB), MemoryMin the sum of guarantees (set at runtime), default CPUWeight
+/etc/systemd/system/system.slice.d/50-multiplet.conf: platform.json hostCpuWeights (default system.slice CPUWeight=1000, so system services, docker included, outweigh the VMs 10:1; user.slice untouched and never lowered); a slice with an operator's own CPUWeight (set-property) is left alone
+nfs-ganesha.service, nfs-ganesha-lock.service masked: each fleet's NFS-Ganesha runs under multiplet-host; removes the kernel nfsd tuning of earlier versions (/etc/systemd/system/nfs-server.service.d/50-multiplet.conf, /etc/nfs.conf.d/50-multiplet.conf)
+/etc/needrestart/conf.d/99-multiplet-critical-services.conf: needrestart defers restarts of Multiplet, NFS, Docker and SSH
+/etc/systemd/system/<controlRoot>/projects as a .mount unit: the fleet workspaces bound onto themselves nosuid,nodev, so a setuid file or device node a guest writes to a volume is inert on the host
+the system account multiplet-proxy, which each fleet's egress proxy runs as

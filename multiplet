@@ -1,0 +1,15 @@
+#!/bin/sh
+# Build the checkout CLI and run it with the caller's working directory.
+set -eu
+root=$(dirname -- "$(realpath -- "$0")")
+target=$(realpath -m -- "${CARGO_TARGET_DIR:-$root/node/.runtime}/multiplet-cli")
+if [ "${1-}" = node ]; then
+    shift
+    (cd "$root" && CARGO_TARGET_DIR="$target" cargo build --quiet --locked --release --manifest-path crates/node/Cargo.toml --bin multiplet-node)
+    exec "$target/release/multiplet-node" "$@"
+elif [ "${1-}" = config ]; then
+    (cd "$root" && CARGO_TARGET_DIR="$target" cargo build --quiet --locked --release --manifest-path crates/node/Cargo.toml --bin multiplet-node)
+    exec "$target/release/multiplet-node" "$@"
+fi
+(cd "$root" && CARGO_TARGET_DIR="$target" cargo build --quiet --locked --release --manifest-path crates/cli/Cargo.toml --bin multiplet)
+exec "$target/release/multiplet" "$@"

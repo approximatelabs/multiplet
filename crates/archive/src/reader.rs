@@ -1,0 +1,460 @@
+//! Read a run version (list, read, search) without unpacking it. Entries and
+//! bytes come from the version's manifest through the spec crate's `Reader`;
+//! search and decoded calls come from its index (`.multiplet/index.sqlite`),
+//! opened only when queried.
+use crate::{calls, layout, store};
+use multiplet_spec::datasets as fmt;
+use multiplet_spec::{Error, Result};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// An archived index row and the capture already read when searching its text.
+pub struct IndexedCall {
+    pub row: Value,
+    pub record: Option<Value>,
+    pub search_text: String,
+}
+
+impl IndexedCall {
+    pub fn load<B: fmt::OpenBlob>(&mut self, archive: &Archive<B>) -> Result<&Value> {
+        if let Some(ref record) = self.record { return Ok(record); }
+        let path = crate::text(&self.row["path"]);
+        let line = self.row["line"].as_u64().and_then(|n| n.try_into().ok()).unwrap_or(0);
+        Ok(self.record.insert(archive.record_at(path, line, multiplet_spec::json::parse)?))
+    }
+}
+
+pub const MAX_TRIGRAMS: usize = 24;
+/// Decoded call files kept in memory.
+pub const LINE_CACHE: usize = 8;
+
+/// Construct an archive data error.
+fn archive_error(message: String) -> Error {
+    Error::new("DataError", message)
+}
+
+fn missing_path(path: &str) -> Error {
+    let path = fmt::norm(path);
+    archive_error(format!("no such path in the archive: {}", if path.is_empty() { "/" } else { &path }))
+}
+
+/// SQL condition and parameters for ``path`` at or below ``prefix``.
+pub fn under(prefix: &str) -> (String, Vec<String>) {
+    if prefix.is_empty() {
+        return ("1".into(), vec![]);
+    }
+    // '0' is the character after '/', so this range is exactly prefix/...
+    ("(path = ? OR (path >= ? AND path < ?))".into(), vec![prefix.into(), format!("{prefix}/"), format!("{prefix}0")])
+}
+
+/// Literal runs (three or more characters) every
+/// match must contain. A prefilter only: a pattern this cannot read with certainty
+/// (alternation, inline flags, lookaround) gives none, and the search reads every text
+/// file, with the same matches.
+pub fn required_literals(pattern: &str) -> Vec<String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let (mut runs, mut current, mut depth) = (vec![], String::new(), 0i32);
+    let mut k = 0;
+    while k < chars.len() {
+        let c = chars[k];
+        match c {
+            '|' => return vec![],
+            '(' => {
+                if chars.get(k + 1) == Some(&'?') {
+                    return vec![];
+                }
+                runs.push(std::mem::take(&mut current));
+                depth += 1;
+            }
+            ')' => {
+                runs.push(std::mem::take(&mut current));
+                depth -= 1;
+                // A quantified group: what it holds may not be required.
+                if matches!(chars.get(k + 1), Some('?' | '*' | '{')) {
+                    return vec![];
+                }
+            }
+            '[' => {
+                runs.push(std::mem::take(&mut current));
+                while k < chars.len() && chars[k] != ']' {
+                    if chars[k] == '\\' { k += 1; }
+                    k += 1;
+                }
+            }
+            '.' | '^' | '$' => runs.push(std::mem::take(&mut current)),
+            '?' | '*' => {
+                current.pop();
+                runs.push(std::mem::take(&mut current));
+            }
+            '{' => {
+                let close = chars[k..].iter().position(|c| *c == '}').map(|p| k + p);
+                let min_zero = close.is_some_and(|e| chars[k + 1..e].iter().collect::<String>().split(',').next() == Some("0"));
+                if min_zero {
+                    current.pop();
+                }
+                runs.push(std::mem::take(&mut current));
+                k = close.unwrap_or(k);
+            }
+            '+' => runs.push(std::mem::take(&mut current)),
+            '\\' => {
+                k += 1;
+                match chars.get(k) {
+                    Some(e) if "\\.^$|?*+()[]{}/-".contains(*e) => current.push(*e),
+                    Some('n') => current.push('\n'),
+                    Some('t') => current.push('\t'),
+                    _ => runs.push(std::mem::take(&mut current)),
+                }
+            }
+            other => current.push(other),
+        }
+        k += 1;
+    }
+    runs.push(current);
+    if depth != 0 {
+        return vec![];
+    }
+    runs.into_iter().filter(|r| r.chars().count() >= 3).collect()
+}
+
+/// An FTS5 query every literal's trigrams must match.
+pub fn trigram_query(literals: &[String]) -> String {
+    let mut grams: Vec<String> = vec![];
+    for literal in literals {
+        let chars: Vec<char> = literal.chars().collect();
+        let mut found: Vec<String> = vec![];
+        for k in 0..chars.len().saturating_sub(2) {
+            let g: String = chars[k..k + 3].iter().collect();
+            if !found.contains(&g) {
+                found.push(g);
+            }
+        }
+        let step = (found.len() / MAX_TRIGRAMS).max(1);
+        grams.extend(found.into_iter().step_by(step));
+    }
+    let mut unique: Vec<String> = vec![];
+    for g in grams {
+        if !unique.contains(&g) {
+            unique.push(g);
+        }
+    }
+    unique.iter().map(|g| format!("\"{}\"", g.replace('"', "\"\""))).collect::<Vec<_>>().join(" AND ")
+}
+
+/// An entry as the archive tools show it: ``kind`` always, ``name``, and
+/// ``mtime`` in seconds.
+fn view(entry: Value) -> Value {
+    let mut out = match entry { Value::Object(fields) => fields, _ => Default::default() };
+    let dir = out.entry("kind").or_insert_with(|| "file".into()) == "dir";
+    if !out.get("name").is_some_and(crate::truthy) {
+        let path = out.get("path").and_then(Value::as_str).unwrap_or_default();
+        out.insert("name".into(), path.rsplit('/').next().unwrap_or_default().into());
+    }
+    if let Some(Value::Number(n)) = out.get("mtime") {
+        if !dir && !n.as_str().contains(['.', 'e', 'E']) {
+            out.insert("mtime".into(), (n.as_str().parse::<f64>().unwrap_or(0.0) / 1e9).into());
+        }
+    }
+    for (k, default) in [("size", 0.into()), ("target", Value::Null), ("mode", Value::Null)] {
+        out.entry(k).or_insert(default);
+    }
+    Value::Object(out)
+}
+
+pub enum CallWindow {
+    Time { start: f64, end: f64, limit: i64 },
+    Sequence { first: i64, last: i64 },
+}
+
+fn stored_path(raw: rusqlite::types::ValueRef<'_>) -> String {
+    use rusqlite::types::ValueRef;
+    match raw {
+        ValueRef::Text(s) | ValueRef::Blob(s) => String::from_utf8_lossy(s).into_owned(),
+        ValueRef::Integer(n) => n.to_string(),
+        ValueRef::Real(n) if n.is_finite() => format!("{n:?}"),
+        _ => "None".into(),
+    }
+}
+
+fn call_sites(db: &rusqlite::Connection, condition: &str, args: &[&dyn rusqlite::ToSql], sites: &mut Vec<(String, usize)>) -> Result<rusqlite::types::Value> {
+    use rusqlite::types::{Value as Sql, ValueRef};
+    let mut stmt = db.prepare(&format!("SELECT path,line,seq FROM calls WHERE {condition}")).map_err(store::sql_error)?;
+    let mut rows = stmt.query(args).map_err(store::sql_error)?;
+    let mut last = Sql::Integer(1 << 62);
+    while let Some(row) = rows.next().map_err(store::sql_error)? {
+        let path = stored_path(row.get_ref(0).map_err(store::sql_error)?);
+        let line = row.get_ref(1).map_err(store::sql_error)?.as_i64().ok().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+        sites.push((path, line));
+        last = match row.get_ref(2).map_err(store::sql_error)? {
+            ValueRef::Text(s) | ValueRef::Blob(s) => Sql::Text(String::from_utf8_lossy(s).into_owned()),
+            ValueRef::Real(n) if !n.is_finite() => Sql::Null,
+            value => value.into(),
+        };
+    }
+    Ok(last)
+}
+
+fn column(raw: rusqlite::types::ValueRef<'_>) -> Value {
+    use rusqlite::types::ValueRef;
+    match raw {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(n) => n.into(),
+        ValueRef::Real(n) => n.into(),
+        ValueRef::Text(t) | ValueRef::Blob(t) => String::from_utf8_lossy(t).into_owned().into(),
+    }
+}
+
+/// Every row of a query, as an object of its columns.
+pub fn rows(db: &rusqlite::Connection, sql: &str, params: &[rusqlite::types::Value]) -> Result<Vec<Value>> {
+    let mut stmt = db.prepare(sql).map_err(store::sql_error)?;
+    let names: Vec<String> = stmt.column_names().iter().map(|n| n.to_string()).collect();
+    let mut out = vec![];
+    let mut q = stmt.query(rusqlite::params_from_iter(params.iter())).map_err(store::sql_error)?;
+    while let Some(row) = q.next().map_err(store::sql_error)? {
+        let mut d = serde_json::Map::new();
+        for (k, name) in names.iter().enumerate() {
+            let value = column(row.get_ref(k).map_err(store::sql_error)?);
+            d.insert(name.clone(), value);
+        }
+        out.push(Value::Object(d));
+    }
+    Ok(out)
+}
+
+/// ``Archive``: a run version, a version folder or a checked manifest whose blobs the
+/// reader opens; ``index`` answers a local path of the version's index when it is
+/// fetched elsewhere.
+pub struct Archive<B: fmt::OpenBlob> {
+    pub root: Option<PathBuf>,
+    pub digest: Option<String>,
+    pub reader: fmt::Reader<B>,
+    index: Option<Box<dyn Fn() -> Result<PathBuf> + Send + Sync>>,
+    db: Mutex<Option<rusqlite::Connection>>,
+    run: Mutex<Option<Value>>,
+    lines: Mutex<Vec<(String, Vec<String>)>>,
+    scratch: Mutex<Option<tempfile::TempPath>>,
+}
+
+impl Archive<fmt::LocalBlobs> {
+    /// A version folder (``manifest.json`` and ``blobs/<sha256>``).
+    pub fn open_local(folder: &Path) -> Result<Self> {
+        let (digest, reader) = fmt::open_local(folder)?;
+        Ok(Self::new(Some(folder.to_path_buf()), Some(digest), reader, None))
+    }
+}
+
+impl<B: fmt::OpenBlob> Archive<B> {
+    pub fn new(root: Option<PathBuf>, digest: Option<String>, reader: fmt::Reader<B>,
+               index: Option<Box<dyn Fn() -> Result<PathBuf> + Send + Sync>>) -> Self {
+        Archive { root, digest, reader, index, db: Mutex::new(None), run: Mutex::new(None), lines: Mutex::new(vec![]), scratch: Mutex::new(None) }
+    }
+
+    /// ``manifest``: the run record (``.multiplet/run.json``).
+    pub fn manifest(&self) -> Result<Value> {
+        let mut run = self.run.lock().unwrap();
+        if run.is_none() {
+            *run = Some(match self.reader.entry(layout::RUN)? {
+                Some(entry) => multiplet_spec::json::parse(&self.reader.read(&entry, None)?)?,
+                None => Value::Object(Default::default()),
+            });
+        }
+        Ok(run.clone().unwrap())
+    }
+
+    /// ``db``: the index, open read-only (fetched or assembled on first use), for ``f``.
+    pub fn with_db<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T>) -> Result<T> {
+        let mut db = self.db.lock().unwrap();
+        if db.is_none() {
+            let path = match &self.index { Some(index) => index()?, None => self.index_path()? };
+            let conn = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI)
+                .map_err(store::sql_error)?;
+            *db = Some(conn);
+        }
+        f(db.as_ref().unwrap())
+    }
+
+    fn index_path(&self) -> Result<PathBuf> {
+        let Some(entry) = self.reader.entry(layout::INDEX)? else {
+            return Err(archive_error("the version has no index".into()));
+        };
+        let data = entry["data"].as_array().map_or(&[][..], Vec::as_slice);
+        if let Some(root) = &self.root {
+            if data.len() == 1 {
+                let piece = data[0].as_array().map_or(&[][..], Vec::as_slice);
+                if piece.len() == 3 && piece[1].as_u64() == Some(0) {
+                    if let Some(blob) = piece[0].as_u64().and_then(|index| self.reader.blobs.get(index as usize)) {
+                        if blob.byte_len().is_some_and(|size| piece[2].as_u64() == Some(size)) {
+                            return Ok(root.join("blobs").join(&blob.sha256));
+                        }
+                    }
+                }
+            }
+        }
+        // In pieces, or remote: assembled once into a file of its own.
+        let mut out = tempfile::Builder::new().prefix("multiplet-index-").suffix(".sqlite")
+            .tempfile().map_err(Error::from_io)?;
+        self.reader.copy(&entry, out.as_file_mut())?;
+        let path = out.path().to_owned();
+        *self.scratch.lock().unwrap() = Some(out.into_temp_path());
+        Ok(path)
+    }
+
+    /// The index let go and any assembled copy removed.
+    pub fn close(&self) {
+        let mut db = self.db.lock().unwrap();
+        *db = None;
+        *self.scratch.lock().unwrap() = None;
+    }
+
+    pub fn require(&self, path: &str) -> Result<Value> {
+        self.reader.stat(path)?.map(view).ok_or_else(|| missing_path(path))
+    }
+
+    pub fn children(&self, path: &str) -> Result<Vec<Value>> {
+        if self.reader.stat(path)?.is_none() { return Err(missing_path(path)); }
+        Ok(self.reader.children(path)?.into_iter().map(view).collect())
+    }
+
+    pub fn read_optional(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        let Some(entry) = self.reader.stat(path)? else { return Ok(None) };
+        match entry.get("kind").and_then(Value::as_str).unwrap_or("file") {
+            "file" => self.reader.read(&entry, None).map(Some),
+            "sparse" => Err(archive_error(format!("{} is a sparse file of {} bytes: pull it (holes stay holes)", crate::text(&entry["path"]), entry["size"]))),
+            kind => Err(archive_error(format!("{} is a {kind}, not a file", crate::text(&entry["path"])))),
+        }
+    }
+
+    pub fn read(&self, path: &str) -> Result<Vec<u8>> {
+        self.read_optional(path)?.ok_or_else(|| missing_path(path))
+    }
+
+    /// ``(path, line number, line)`` for
+    /// every matching line of every text file.
+    pub fn grep(&self, pattern: &str, prefix: &str, ignore_case: bool, fixed: bool) -> Result<Vec<(String, usize, String)>> {
+        let source = if fixed { fancy_regex::escape(pattern).into_owned() } else { pattern.to_string() };
+        let source = if ignore_case { format!("(?i){source}") } else { source };
+        let regex = fancy_regex::Regex::new(&source).map_err(|e| Error::new("error", e.to_string()))?;
+        let literals = if fixed && pattern.chars().count() >= 3 { vec![pattern.to_string()] } else { required_literals(pattern) };
+        let (where_, mut params) = under(&fmt::norm(prefix));
+        let mut sql = format!("SELECT path, object FROM files WHERE kind='file' AND {where_} AND object IN ");
+        let found = self.with_db(|db| {
+            if !literals.is_empty() {
+                let tables = store::search_tables(db, "text")?;
+                sql += &format!("({})", tables.iter().map(|t| format!("SELECT rowid FROM {t} WHERE {t} MATCH ?")).collect::<Vec<_>>().join(" UNION ALL "));
+                let query = trigram_query(&literals);
+                params.extend(std::iter::repeat_n(query, tables.len()));
+            } else {
+                sql += "(SELECT id FROM objects WHERE text=1)";
+            }
+            sql += " ORDER BY path";
+            let mut stmt = db.prepare(&sql).map_err(store::sql_error)?;
+            let hits = stmt.query_map(rusqlite::params_from_iter(params), |row| Ok((stored_path(row.get_ref(0)?), column(row.get_ref(1)?)))).map_err(store::sql_error)?;
+            hits.collect::<rusqlite::Result<Vec<_>>>().map_err(store::sql_error)
+        })?;
+        let mut matches = HashMap::new();
+        let mut out = vec![];
+        for (path, object) in found {
+            let hits = match matches.entry(object) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let text = match self.reader.entry(&path)? {
+                        Some(entry) => String::from_utf8_lossy(&self.reader.read(&entry, None)?).into_owned(),
+                        None => String::new(),
+                    };
+                    let mut hits = vec![];
+                    for (n, line) in text.split('\n').enumerate() {
+                        if regex.is_match(line).map_err(|e| Error::new("error", e.to_string()))? {
+                            hits.push((n + 1, line.to_string()));
+                        }
+                    }
+                    e.insert(hits)
+                }
+            };
+            for (n, line) in hits.iter() {
+                out.push((path.clone(), *n, line.clone()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The index's call rows, in time order.
+    pub fn calls<T>(&self, agent: Option<&str>, text: Option<&str>, limit: Option<usize>, mut select: impl FnMut(IndexedCall) -> T) -> Result<Vec<T>> {
+        let mut sql = "SELECT * FROM calls WHERE 1".to_string();
+        let mut params: Vec<rusqlite::types::Value> = vec![];
+        if let Some(agent) = agent.filter(|a| !a.is_empty()) {
+            sql += " AND agent=?";
+            params.push(agent.to_string().into());
+        }
+        let found = self.with_db(|db| {
+            if let Some(text) = text.filter(|t| t.chars().count() >= 3) {
+                let tables = store::search_tables(db, "calls_text")?;
+                sql += &format!(" AND id IN ({})", tables.iter().map(|t| format!("SELECT rowid FROM {t} WHERE {t} MATCH ?")).collect::<Vec<_>>().join(" UNION ALL "));
+                params.extend(std::iter::repeat_n(rusqlite::types::Value::from(trigram_query(&[text.to_string()])), tables.len()));
+            }
+            sql += " ORDER BY at, agent, seq";
+            rows(db, &sql, &params)
+        })?;
+        let mut out = vec![];
+        let needle = text.filter(|s| !s.is_empty()).map(str::to_lowercase);
+        for row in found {
+            let mut hit = IndexedCall { row, record: None, search_text: String::new() };
+            if let Some(needle) = &needle {
+                hit.search_text = calls::searchable(hit.load(self)?);
+                if !hit.search_text.to_lowercase().contains(needle) { continue; }
+            }
+            out.push(select(hit));
+            if Some(out.len()) == limit { break; }
+        }
+        Ok(out)
+    }
+
+    pub fn transcript<T>(&self, agent: &str, window: CallWindow, decode: impl Fn(&[u8]) -> Result<T>) -> Result<Vec<T>> {
+        let mut sites = Vec::new();
+        self.with_db(|db| {
+            match window {
+                CallWindow::Time { start, end, limit } => {
+                    let last = call_sites(db, "agent=? AND at >= ? AND at < ? ORDER BY seq LIMIT ?", &[&agent, &start, &end, &limit], &mut sites)?;
+                    call_sites(db, "agent=? AND seq > ? ORDER BY seq LIMIT 1", &[&agent, &last], &mut sites)?;
+                }
+                CallWindow::Sequence { first, last } => {
+                    call_sites(db, "agent=? AND seq BETWEEN ? AND ? ORDER BY seq", &[&agent, &first, &last], &mut sites)?;
+                }
+            }
+            Ok(())
+        })?;
+        sites.into_iter().map(|(path, line)| self.record_at(path, line, &decode)).collect()
+    }
+
+    /// A call by global id or agent and sequence.
+    pub fn call(&self, reference: &str) -> Result<Value> {
+        let mut sites = Vec::new();
+        self.with_db(|db| {
+            let integer = |s: &str| s.parse::<i64>().map_err(|_| Error::new("InvalidValue", format!("invalid call number {s:?}")));
+            if let Some((agent, seq)) = reference.split_once('#') {
+                call_sites(db, "agent=? AND seq=? LIMIT 1", &[&agent, &integer(seq)?], &mut sites)
+            } else {
+                call_sites(db, "id=? LIMIT 1", &[&integer(reference)?], &mut sites)
+            }
+        })?;
+        let (path, line) = sites.pop().ok_or_else(|| archive_error(format!("no call {reference}")))?;
+        self.record_at(path, line, multiplet_spec::json::parse)
+    }
+
+    /// The capture stored at a one-based line in an archived calls file.
+    fn record_at<T>(&self, path: String, line: usize, decode: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
+        let mut cache = self.lines.lock().unwrap();
+        let lines = match cache.iter().position(|(p, _)| p == &path) {
+            Some(k) => cache.remove(k).1,
+            None => String::from_utf8(self.read(&path)?).map_err(|e| Error::new("InvalidUtf8", e.to_string()))?
+                .split('\n').map(str::to_string).collect(),
+        };
+        let record = lines.get(line.wrapping_sub(1)).ok_or_else(|| Error::new("OutOfBounds", "index out of bounds"))
+            .and_then(|text| decode(text.as_bytes()));
+        cache.push((path, lines));
+        while cache.len() > LINE_CACHE {
+            cache.remove(0);
+        }
+        record
+    }
+}

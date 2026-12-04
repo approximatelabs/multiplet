@@ -1,0 +1,29 @@
+[package]
+name = "multiplet-store"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "store"
+
+[features]
+# Raw SQL on the control database, for tests (a crate turns it on in its dev-dependencies).
+testing = []
+
+[dependencies]
+kernel = { package = "multiplet-kernel", path = "../kernel", features = ["http"] }
+hostbase = { package = "multiplet-hostbase", path = "../hostbase" }
+multiplet-config = { path = "../config" }
+core-verified = { package = "multiplet-core-verified", path = "../core-verified" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order", "float_roundtrip", "raw_value"] }
+rusqlite = { version = "0.32", features = ["trace","bundled","functions"] }
+num-bigint = "0.4"
+backtrace = "0.3"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

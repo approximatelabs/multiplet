@@ -1,0 +1,7 @@
+# Fleet file scenario 01 minimal: the shortest useful fleet.
+apiVersion: fleet/v1
+kind: Fleet
+spec:
+  command: Write a short story together in /shared/story.md, one chapter each.
+  agents:
+    - count: 4

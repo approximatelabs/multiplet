@@ -1,0 +1,30 @@
+# 256 agents in one shared world that a person can join, with the general
+# network policy alone. The world VM runs start-world.sh. Its port 25565 is
+# exposed to the players (fleet VMs) and published on the node's tailnet
+# address (people). Players have peers: none, so they reach only the world's
+# game port, not each other. Agents find the world's address in
+# /fleet/vms.json. Replace 192.0.2.10 with the node's own tailnet address;
+# a person then connects to that address on port 25565.
+# Example: multiplet run node/examples/shared-world.yaml --yes
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: shared-world
+spec:
+  command: >-
+    Join the shared world: its address is the world VM's ip in /fleet/vms.json,
+    port 25565. Build something together with the other players.
+  lifetime: {mode: manual}
+  vms:
+    - {name: world, vcpu: 8, memoryMiB: 16384, startup: start-world.sh}
+  agents:
+    - name: player
+      count: 256
+      vm: {cpuQuota: 0.5, memoryMiB: 2048}
+  network:
+    default: {peers: none}
+    groups:
+      world:
+        expose: [{port: 25565, to: [player]}]
+        # hostIP must be one of the node's publish addresses (platform publish.addresses).
+        publish: [{port: 25565, hostIP: 192.0.2.10, hostPort: 25565}]

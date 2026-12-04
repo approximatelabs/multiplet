@@ -1,0 +1,5 @@
+This standalone build uses the public-domain SQLite 3.50.4 amalgamation. Pinning the exact SQLite version keeps `index.sqlite` headers and fleet archive manifests byte-reproducible across machines. The build enables FTS5, math functions, R-tree, geopoly and DBSTAT.
+
+The archive at https://sqlite.org/2025/sqlite-amalgamation-3500400.zip has SHA-256 1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032. Its sqlite3.c has SHA-256 e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8. sqlite3.c.gz stores that file compressed with gzip -n -9. During the build, `build.rs` changes `rebuildPage` to zero the unallocated gap when `secure_delete` scrubbing is active. Without this, a page rebuild can leave a copy of a moved cell that survives the cell's later deletion.
+
+The MIT-licensed Rust ABI, error definitions and generated bindings come from libsqlite3-sys 0.30.1, which rusqlite 0.32 uses. The binding version constants correspond to the linked amalgamation. Cargo's patch applies at the standalone package root. An integrating workspace needs the same SQLite build to reproduce the archive bytes.

@@ -1,0 +1,7 @@
+{"epoch":0,"journals":{},"stores":{}}
+{"epoch":1,"journals":{"alice":[1795551572836000001,0],"team.b_1":[1795551572836000002,0]},"stores":{}}
+{"epoch":2,"journals":{"alice/kid":[1795551572839000003,0]},"stores":{}}
+{"epoch":3,"journals":{"alice":[1795551572836000001,316]},"stores":{}}
+{"epoch":4,"journals":{"alice/kid":[1795551572839000003,316]},"stores":{}}
+{"epoch":5,"journals":{"team.b_1":[1795551572836000002,316]},"stores":{}}
+{"closed":true}

@@ -1,0 +1,27 @@
+# Fleet file scenario 03 a 256-agent shared-folder optimization: the bread-and-butter fleet.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: faster-parser
+  labels: {team: parsing}
+spec:
+  command: >-
+    Make the parser in /shared/parser faster without changing its output.
+    Check every change with /shared/check.sh. Put your best version and a
+    short note in /shared/results/YOUR_AGENT_ID/.
+  images:
+    work: {setup: ./setup.sh}
+  agents:
+    - name: worker
+      count: 256
+      naming: random-readable
+      vm: {image: work, cpuQuota: 0.5, cpuLimit: 2, memoryMiB: 2048}
+  storage:
+    shared: {seed: ./parser}
+  apps:
+    channels:
+      config:
+        fullFleetChannel: false
+        channels:
+          - {name: squad, size: 16}
+  lifetime: {seconds: 14400, warnings: [900, 60]}

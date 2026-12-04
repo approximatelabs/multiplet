@@ -1,0 +1,59 @@
+[package]
+name = "multiplet-node"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+publish = false
+description = "The runnable node: the controller with its environment on the node's real storage, meter and views."
+
+[lib]
+name = "node"
+
+# The packer (hostmisc `archive_job`), for this package's tests to start as the host service does.
+[[bin]]
+name = "node_archive_job"
+path = "../hostmisc/src/bin/archive_job.rs"
+
+[dependencies]
+kernel = { package = "multiplet-kernel", path = "../kernel", features = ["fetch"] }
+multiplet-config = { path = "../config" }
+percent-encoding = "2"
+controller = { package = "multiplet-controller", path = "../controller" }
+driver = { package = "multiplet-driver", path = "../driver" }
+nodecore = { package = "multiplet-nodecore", path = "../nodecore" }
+store = { package = "multiplet-store", path = "../store" }
+multiplet-meter = { path = "../meter" }
+multiplet-disk = { path = "../disk" }
+hostmisc = { package = "multiplet-hostmisc", path = "../hostmisc" }
+network = { package = "multiplet-network", path = "../network" }
+harness = { package = "multiplet-harness", path = "../harness" }
+indexmap = { version = "2", features = ["serde"] }
+flate2 = "1"
+regex = "1"
+chrono = "0.4"
+getrandom = "0.2"
+subtle = "2"
+base64 = "0.22"
+multiplet-archive = { path = "../archive" }
+sha2 = "0.10"
+num-bigint = "0.4"
+rusqlite = { version = "0.32", features = ["trace","bundled"] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order", "float_roundtrip", "raw_value"] }
+hostbase = { package = "multiplet-hostbase", path = "../hostbase" }
+tar = "0.4"
+multiplet-spec = { path = "../spec" }
+multiplet-viewer = { path = "../viewer" }
+resources = { package = "multiplet-resources", path = "../resources" }
+libc = "0.2"
+
+nix = { version = "0.31", default-features = false, features = ["user"] }
+
+tempfile = "3"
+
+[dev-dependencies]
+driver = { package = "multiplet-driver", path = "../driver", features = ["testing"] }
+md-5 = "0.10"
+store = { package = "multiplet-store", path = "../store", features = ["testing"] }

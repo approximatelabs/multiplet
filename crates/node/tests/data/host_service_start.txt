@@ -1,0 +1,22 @@
+service null: the control directory's owner
+service false: error platform config: invalid type: boolean `false`, expected struct Account
+service true: error platform config: invalid type: boolean `true`, expected struct Account
+service "x": error platform config: invalid type: string "x", expected struct Account
+service {}: the control directory's owner
+service {"user": null}: the control directory's owner
+service {"user": ""}: the control directory's owner
+service {"user": "root"}: root
+service {"user": "no-such-account-here"}: error unknown service account no-such-account-here
+service {"user": 5}: error platform config: invalid type: number, expected a string
+service {"user": false}: error platform config: invalid type: boolean `false`, expected a string
+capacity absent: error platform config has no capacity.memoryMiB; refusing to leave the fleet uncapped
+capacity null: error platform config has no capacity.memoryMiB; refusing to leave the fleet uncapped
+capacity {}: error platform config has no capacity.memoryMiB; refusing to leave the fleet uncapped
+capacity {"memoryMiB": null}: error platform config has no capacity.memoryMiB; refusing to leave the fleet uncapped
+capacity {"memoryMiB": 0}: error platform config has no capacity.memoryMiB; refusing to leave the fleet uncapped
+capacity {"memoryMiB": ""}: error platform config: expected an integer, found ""
+capacity {"memoryMiB": 4096}: error past the check
+capacity {"memoryMiB": "4096"}: error platform config: expected an integer, found "4096"
+capacity {"memoryMiB": 0.5}: error platform config: expected an integer, found 0.5
+capacity []: error platform config has no capacity.memoryMiB; refusing to leave the fleet uncapped
+capacity 5: error platform config: invalid type: number, expected struct Capacity

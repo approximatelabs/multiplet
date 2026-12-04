@@ -1,0 +1,26 @@
+# Fleet file scenario 08 a backend group serves an API port to some groups and nobody else.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: api-and-clients
+spec:
+  command: >-
+    Build the bookstore in /shared/design.md. The backend team runs the API on
+    port 8080 of their VMs; the frontend team builds against it; testers break it.
+  agents:
+    - name: backend
+      count: 2
+      vm: {vcpu: 2, memoryMiB: 4096}
+    - name: frontend
+      count: 4
+    - name: tester
+      count: 2
+  storage:
+    shared: {seed: ./design}
+  network:
+    default: {peers: none}
+    groups:
+      backend:
+        expose:
+          - {port: 8080, to: [frontend, tester]}
+  lifetime: {seconds: 10800}

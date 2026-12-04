@@ -1,0 +1,1 @@
+{"state":{"__ui":{"agent/0":"hello"}},"metrics":{"turns":1,"prompt_tokens":28,"generated_tokens":14,"exact_appends":0,"rewrites":0,"uncached_tokens":28,"handler_errors":0,"model_errors":0,"max_prompt":28},"clock_ms":1795551572672,"error":null}

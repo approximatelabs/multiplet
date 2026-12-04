@@ -1,0 +1,28 @@
+# A first fleet: two agents, each in its own VM, sharing /shared.
+#
+# /shared is the writable volume `shared` a fleet file gets when it names no `storage`.
+# To seed it from a directory next to this file, add `storage: {shared: {seed: ./input}}`;
+# `multiplet run` pushes the directory as a dataset version first.
+#
+#   multiplet model set my-model --url https://HOST/v1 --model MODEL_ID [--key SECRET_NAME]
+#   multiplet run examples/first-fleet.yaml --yes --watch
+#
+# `model: my-model` is the name you registered. You can also write the server here instead:
+#   model: {url: https://HOST/v1, model: MODEL_ID, key: {secret: SECRET_NAME}}
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: first-fleet
+spec:
+  command: >-
+    You are one of two agents working together. Agree by message who takes which half, then
+    each write a short Python program in /shared/work/ that prints the first 20 primes (one
+    of you) and the first 20 Fibonacci numbers (the other), run it, and save its output next
+    to it. When both outputs exist, one of you writes /shared/results/summary.md saying what
+    was done and by whom. Then stop.
+  model: my-model
+  agents:
+    - name: agent
+      count: 2
+      vm: {memoryMiB: 512}
+  lifetime: {seconds: 900}

@@ -1,0 +1,38 @@
+{
+  "_comment": "GPU node bootstrap platform.json. Runtime tunables (resource overhead, memory reclaim, egressSourceIp, quotas, limits) live in the configuration store (multiplet config); per-model maxNewTokens, admission, and summary settings go inside each models entry.",
+  "service": {
+    "user": "multiplet",
+    "port": 8118
+  },
+  "controlRoot": "/data/multiplet/control",
+  "hostRoot": "/data/multiplet/host",
+  "goldenImage": "/data/multiplet/platform/golden.ext4",
+  "kernel": "/data/multiplet/platform/vmlinux",
+  "firecracker": "/data/multiplet/platform/firecracker",
+  "jailer": "/data/multiplet/platform/jailer",
+  "guestBoot": "/data/multiplet/app/platform/guest/agent-boot",
+  "harnessBinary": "/data/multiplet/platform/agents",
+  "appView": "/data/multiplet/app/runtime/views/multiplet/session.tsx",
+  "tokenizer": "/data/multiplet/app/runtime/tokenizers/example-model.json",
+  "capacity": {
+    "cpu": 64,
+    "memoryMiB": 262144,
+    "vms": 256
+  },
+  "models": {
+    "default": {
+      "mode": "local-sglang",
+      "name": "example-model",
+      "url": "http://192.0.2.10:30000",
+      "ranks": 2,
+      "stream": false,
+      "request_timeout_s": 1800,
+      "stall_s": 600,
+      "sampling": {
+        "temperature": 0.6,
+        "top_p": 0.95
+      }
+    }
+  },
+  "diskModel": "overlay"
+}

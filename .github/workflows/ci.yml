@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  rust:
+    name: Rust check & unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential pkg-config libexpat1-dev libssl-dev jq e2fsprogs xfsprogs
+
+      - name: Mount loopback XFS scratch for reflink tests
+        run: |
+          truncate -s 512M /tmp/ci-xfs.img
+          mkfs.xfs -q -m reflink=1 /tmp/ci-xfs.img
+          sudo mkdir -p /tmp/ci-xfs
+          sudo mount -o loop /tmp/ci-xfs.img /tmp/ci-xfs
+          sudo chown "$(id -u):$(id -g)" /tmp/ci-xfs
+          echo "MULTIPLET_REFLINK_SCRATCH=/tmp/ci-xfs" >> "$GITHUB_ENV"
+
+      - name: Install pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -1)
+          rustup toolchain install "$channel" --profile minimal
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry & build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-v2-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-v2-
+
+      - name: Check workspace compiles cleanly (all targets)
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Run library, hermetic integration, and config-lint tests
+        run: |
+          cargo test --locked --workspace --lib
+          cargo test --locked \
+            -p multiplet-spec \
+            -p multiplet-cli \
+            -p multiplet-config \
+            -p multiplet-kernel \
+            -p multiplet-hostbase \
+            -p multiplet-store \
+            -p multiplet-disk \
+            -p multiplet-meter \
+            -p multiplet-resources \
+            -p multiplet-controller \
+            -p multiplet-archive \
+            -p multiplet-viewer \
+            -p multiplet-link
+          cargo test --locked -p multiplet-network -- --test-threads=1
+          bash checks/config-lint.sh
+
+      - name: Verify shell script syntax
+        run: |
+          for f in install.sh images/build-golden.sh images/fetch.sh multiplet \
+            checks/config-lint.sh checks/stories/*.sh \
+            node/platform/guest/agent-boot node/ops/memory_attribution.sh crates/core-verified/verify.sh; do
+            case "$(head -n 1 "$f")" in
+              '#!/bin/sh'*) sh -n "$f" ;;
+              *) bash -n "$f" ;;
+            esac
+          done

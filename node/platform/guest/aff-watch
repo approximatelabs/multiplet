@@ -1,0 +1,274 @@
+#!/bin/sh
+# aff-watch: the guest watcher behind Affordance's wait_process and wait_file tools
+# (affordance docs/GUEST_WATCH.md). Installed as /usr/local/bin/aff-watch in every image.
+#
+#   aff-watch stat PATH
+#   aff-watch --slice S pid PID
+#   aff-watch --slice S name NAME
+#   aff-watch --slice S file PATH --since TOKEN [--pattern REGEX | --stable N]
+#
+# A slice blocks until the event or for at most S seconds. Exit 0: fired, one line of JSON
+# on stdout. Exit 75: not yet. Exit 2: bad arguments (message on stderr).
+#
+# Slices are stateless: "since the wait started" is the --since token from `stat`, so an
+# event that already happened fires at once, and a slice killed at any point leaves
+# nothing behind. Plain POSIX sh with coreutils, grep and sed; it polls every 0.5 s and
+# also wakes on inotify events on the file's directory when inotifywait is installed.
+# A zombie counts as exited: it has finished and only waits for its parent to reap it.
+
+exec </dev/null
+
+POLL_MS=500
+
+synopsis() {
+    cat <<'EOF'
+usage: aff-watch stat PATH
+       aff-watch --slice S pid PID
+       aff-watch --slice S name NAME
+       aff-watch --slice S file PATH --since TOKEN [--pattern REGEX | --stable N]
+EOF
+}
+
+usage() {
+    [ -n "${1-}" ] && printf 'aff-watch: %s\n' "$1" >&2
+    synopsis >&2
+    exit 2
+}
+
+is_uint() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
+
+now_ms() {
+    NOW=$(date +%s%3N)
+    case $NOW in *[!0-9]* | '') NOW=$(($(date +%s) * 1000)) ;; esac
+}
+
+# A JSON string literal: control characters dropped, a carriage return becomes a space.
+json_str() {
+    printf '"'
+    printf '%s' "$1" | tr '\r' ' ' | tr -d '\000-\010\013\014\016-\037' |
+        sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' -e ':a' -e '$!{N' -e 'ba' -e '}' -e 's/\n/\\n/g'
+    printf '"'
+}
+
+# The file's state: EXISTS, SIZE, MTIME_NS, INODE and TOKEN. Missing is a state; any other
+# stat failure (permission, a symlink loop) is an error, exit 2.
+probe() {
+    if [ -f "$1" ] && [ ! -p "$1" ]; then
+        # An open revalidates NFS attributes (close-to-open), so /shared sees other VMs' writes.
+        { : <"$1"; } 2>/dev/null
+    fi
+    if ! out=$(LC_ALL=C stat -L -c '%s %i %Y %y' -- "$1" 2>&1); then
+        case $out in
+        *'No such file or directory'* | *'Not a directory'*)
+            EXISTS=false SIZE=0 MTIME_NS= INODE= TOKEN=missing
+            return 0
+            ;;
+        esac
+        printf 'aff-watch: cannot examine %s: %s\n' "$1" "$out" >&2
+        exit 2
+    fi
+    # size inode mtime_seconds date time.fraction zone
+    set -- $out
+    case $5 in *.*) frac=${5#*.} ;; *) frac= ;; esac
+    while [ ${#frac} -lt 9 ]; do frac=${frac}0; done
+    if [ "$3" = 0 ]; then MTIME_NS=$((1$frac - 1000000000)); else MTIME_NS=$3$frac; fi
+    EXISTS=true SIZE=$1 INODE=$2 TOKEN=$MTIME_NS:$1:$2
+}
+
+# pid: whether PID is a live (non-zombie) process.
+pid_alive() {
+    if [ -d /proc/self ]; then
+        { read -r st <"/proc/$1/stat"; } 2>/dev/null || return 1
+        st=${st##*) }
+        [ "${st%% *}" != Z ]
+    else
+        case $(LC_ALL=C kill -0 "$1" 2>&1) in *'No such process'*) return 1 ;; esac
+        return 0
+    fi
+}
+
+# name: whether a live process other than this watcher and its shell has comm NAME
+# (pgrep -x semantics: the kernel keeps the first 15 bytes of a name).
+name_alive() {
+    for d in /proc/[0-9]*; do
+        p=${d#/proc/}
+        [ "$p" = $$ ] || [ "$p" = "$PPID" ] && continue
+        { read -r c <"$d/comm"; } 2>/dev/null || continue
+        [ "$c" = "$COMM" ] && pid_alive "$p" && return 0
+    done
+    return 1
+}
+
+check_pid() {
+    pid_alive "$PID" && return 1
+    if [ "$FIRST" = 1 ]; then ev=not_running; else ev=exited; fi
+    DETAIL="{\"event\": \"$ev\", \"pid\": $PID}"
+}
+
+check_name() {
+    name_alive && return 1
+    DETAIL="{\"event\": \"gone\", \"name\": $(json_str "$NAME")}"
+}
+
+check_change() {
+    probe "$WPATH"
+    [ "$TOKEN" = "$SINCE" ] && return 1
+    if [ "$SINCE" = missing ]; then
+        ev=created
+    elif [ "$EXISTS" = false ]; then
+        ev=deleted
+    else
+        ev=modified
+    fi
+    DETAIL="{\"event\": \"$ev\", \"path\": $(json_str "$WPATH"), \"size\": $SIZE}"
+}
+
+check_pattern() {
+    probe "$WPATH"
+    [ "$EXISTS" = true ] || return 1
+    [ -d "$WPATH" ] && usage "--pattern needs a file, not a directory: $WPATH"
+    # Scan what was written after the token's size; from the start if the file was
+    # created, replaced (another inode) or truncated since.
+    off=0
+    if [ "$SINCE" != missing ] && [ "$INODE" = "$SINCE_INODE" ] && [ "$SIZE" -ge "$SINCE_SIZE" ]; then
+        off=$SINCE_SIZE
+    fi
+    # Nothing new since the last scan of this slice.
+    [ "$TOKEN" = "$SCANNED" ] && return 1
+    [ "$SIZE" -le "$off" ] && [ "$off" -gt 0 ] && { SCANNED=$TOKEN; return 1; }
+    line=$(tail -c +$((off + 1)) -- "$WPATH" 2>/dev/null | grep -a -m1 -E -e "$REGEX")
+    case $? in
+    0) ;;
+    1) SCANNED=$TOKEN; return 1 ;;
+    *) usage "bad --pattern: $REGEX" ;;
+    esac
+    # At most 2000 characters (and 8000 bytes, if the line is not valid UTF-8).
+    line=$(printf '%s' "$line" | LC_ALL=C.UTF-8 sed 's/^\(.\{2000\}\).*$/\1/' 2>/dev/null | head -c 8000)
+    DETAIL="{\"event\": \"matched\", \"path\": $(json_str "$WPATH"), \"line\": $(json_str "$line")}"
+}
+
+check_stable() {
+    probe "$WPATH"
+    if [ "$EXISTS" != true ]; then
+        LAST=
+        return 1
+    fi
+    sig="$SIZE:$MTIME_NS:$INODE"
+    if [ "$sig" != "$LAST" ]; then
+        LAST=$sig STEADY_FROM=$NOW
+        return 1
+    fi
+    [ $((NOW - STEADY_FROM)) -ge $((STABLE * 1000)) ] || return 1
+    DETAIL="{\"event\": \"stable\", \"path\": $(json_str "$WPATH"), \"size\": $SIZE}"
+}
+
+# Wait up to POLL_MS (less if the slice ends sooner). File waits also wake on an inotify
+# event in the file's directory (which sees a replacement by rename), at most 5 times a second.
+pause() {
+    left=$((END - NOW))
+    [ "$left" -gt "$POLL_MS" ] && left=$POLL_MS
+    if [ -n "$WATCH_DIR" ] && [ $((END - NOW)) -gt 1000 ] && [ -d "$WATCH_DIR" ]; then
+        inotifywait -qq -t 1 -e modify,attrib,close_write,create,delete,move,delete_self,move_self -- "$WATCH_DIR" >/dev/null 2>&1
+        case $? in
+        0) sleep 0.2; return ;;
+        2) return ;;
+        esac
+    fi
+    sleep "$((left / 1000)).$(printf '%03d' $((left % 1000)))"
+}
+
+SLICE=50
+if [ "${1-}" = --slice ]; then
+    [ $# -ge 2 ] || usage "--slice needs seconds"
+    SLICE=$2
+    shift 2
+fi
+is_uint "$SLICE" && [ "$SLICE" -ge 1 ] || usage "--slice must be a positive number of seconds"
+[ $# -ge 1 ] || usage
+
+WATCH_DIR=
+case $1 in
+stat)
+    [ $# -eq 2 ] && [ -n "$2" ] || usage "stat takes one PATH"
+    probe "$2"
+    if [ "$EXISTS" = true ]; then
+        printf '{"token": "%s", "exists": true, "size": %s, "mtime_ns": %s}\n' "$TOKEN" "$SIZE" "$MTIME_NS"
+    else
+        printf '{"token": "missing", "exists": false, "size": 0, "mtime_ns": null}\n'
+    fi
+    exit 0
+    ;;
+pid)
+    [ $# -eq 2 ] && is_uint "$2" && [ "$2" -ge 1 ] || usage "pid takes one positive PID"
+    PID=$2 CHECK=check_pid
+    ;;
+name)
+    [ $# -eq 2 ] && [ -n "$2" ] || usage "name takes one NAME"
+    NAME=$2 CHECK=check_name
+    COMM=$(printf '%s' "$NAME" | head -c 15)
+    ;;
+file)
+    [ $# -ge 2 ] && [ -n "$2" ] || usage "file takes a PATH"
+    WPATH=$2
+    shift 2
+    SINCE= REGEX= STABLE= HAVE_REGEX=
+    while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || usage "$1 needs a value"
+        case $1 in
+        --since) SINCE=$2 ;;
+        --pattern) REGEX=$2 HAVE_REGEX=1 ;;
+        --stable) STABLE=$2 ;;
+        *) usage "unknown option $1" ;;
+        esac
+        shift 2
+    done
+    [ -n "$SINCE" ] || usage "file needs --since TOKEN (from aff-watch stat)"
+    case $SINCE in
+    missing) ;;
+    *:*:*)
+        SINCE_SIZE=${SINCE#*:} SINCE_INODE=${SINCE##*:}
+        SINCE_SIZE=${SINCE_SIZE%%:*}
+        is_uint "$SINCE_SIZE" && is_uint "$SINCE_INODE" || usage "bad --since token: $SINCE"
+        ;;
+    *) usage "bad --since token: $SINCE" ;;
+    esac
+    [ -n "$HAVE_REGEX" ] && [ -n "$STABLE" ] && usage "--pattern and --stable are exclusive"
+    if [ -n "$HAVE_REGEX" ]; then
+        [ -n "$REGEX" ] || usage "--pattern needs a regular expression"
+        printf '' | grep -E -e "$REGEX" >/dev/null 2>&1
+        [ $? -eq 2 ] && usage "bad --pattern: $REGEX"
+        CHECK=check_pattern SCANNED=
+    elif [ -n "$STABLE" ]; then
+        is_uint "$STABLE" && [ "$STABLE" -ge 1 ] && [ "$STABLE" -lt "$SLICE" ] ||
+            usage "--stable must be 1 to $((SLICE - 1)) seconds (less than the slice)"
+        CHECK=check_stable LAST=
+    else
+        CHECK=check_change
+    fi
+    if command -v inotifywait >/dev/null 2>&1; then
+        case $WPATH in */*) WATCH_DIR=${WPATH%/*} WATCH_DIR=${WATCH_DIR:-/} ;; *) WATCH_DIR=. ;; esac
+    fi
+    ;;
+-h | --help)
+    synopsis
+    exit 0
+    ;;
+*)
+    usage "unknown command $1"
+    ;;
+esac
+
+now_ms
+END=$((NOW + SLICE * 1000))
+FIRST=1
+while :; do
+    if $CHECK; then
+        printf '%s\n' "$DETAIL"
+        exit 0
+    fi
+    FIRST=0
+    now_ms
+    [ "$NOW" -ge "$END" ] && exit 75
+    pause
+    now_ms
+done

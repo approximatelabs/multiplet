@@ -1,0 +1,28 @@
+[package]
+name = "multiplet-archive"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "multiplet_archive"
+
+[features]
+default = ["pack"]
+pack = ["dep:multiplet-disk"]
+
+[dependencies]
+multiplet-disk = { path = "../disk", optional = true }
+multiplet-kernel = { path = "../kernel" }
+multiplet-spec = { path = "../spec" }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision", "float_roundtrip"] }
+regex = "1"
+libc = "0.2"
+sha2 = "0.10"
+zstd = { version = "0.13", features = ["zstdmt"] }
+rusqlite = { version = "0.32", features = ["trace","bundled"] }
+fancy-regex = "0.17"
+tempfile = "3"
+

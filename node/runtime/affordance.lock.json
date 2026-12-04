@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "dependency": "affordance",
+  "commit": "788fd4d731b219d221838bf0988f34c663aa2532",
+  "tree": "6c1e4cee4d7e1c66c2f4077b0ffb3ab2b3888aa9",
+  "harness_contract": 9,
+  "runtime_break": 1,
+  "features": [
+    "model_provider_options",
+    "model_anthropic_messages",
+    "model_openai_responses",
+    "dedicated_worker",
+    "run_command"
+  ]
+}

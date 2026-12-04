@@ -1,0 +1,33 @@
+# One fleet, two VM sizes and two images, and agents assigned three ways:
+# a builder on its own big VM, workers packed two per small VM, and a lead
+# with no VM at all. Every agent shares `command`; `prompt` is each group's
+# own role. Example: multiplet run node/examples/heterogeneous.yaml --yes
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: hetero
+spec:
+  command: Build and benchmark a small key-value store together, and leave your results in /shared/results.
+  model: default
+  images:
+    builder:
+      setup: setup.sh
+  vms:
+    - {name: builder, count: 1, image: builder, vcpu: 4, memoryMiB: 8192}
+    - {name: worker, count: 2, vcpu: 1, cpuQuota: 0.5, memoryMiB: 1024}
+  agents:
+    - name: builder
+      count: 1
+      vm: {group: builder}
+      prompt: You own the builder VM. Run full builds when other agents ask and post the logs to /shared/builds.
+    - name: worker
+      count: 4
+      vm: {group: worker, agentsPerVm: 2}
+    - name: lead
+      count: 1
+      vm: none
+      app: session
+      prompt: You have no VM. Split the work, track it in your notes and message the workers and the builder.
+  lifetime:
+    seconds: 3600
+    warnings: [600, 60]

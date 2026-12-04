@@ -1,0 +1,13 @@
+# Fleet file scenario 27 naming styles per group.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: names
+spec:
+  command: Run a town-hall style debate about the proposal in /shared/proposal.md and write minutes.
+  agents:
+    - {name: scientist, count: 12, naming: famous-names}
+    - {name: citizen, count: 40, naming: common-names}
+    - {name: probe, count: 100, naming: random-hex, vm: none}
+    - {name: chair}                    # no count: one agent whose id is exactly "chair"
+  lifetime: {seconds: 3600}

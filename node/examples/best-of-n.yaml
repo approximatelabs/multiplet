@@ -1,0 +1,30 @@
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: best-of-n
+spec:
+  command: Make the slowest query in /shared/task faster. Write your result to /shared/results.
+  model: default
+  agents:
+    - name: attempt
+      count: 4
+      vm: {memoryMiB: 1024}
+  # Four independent attempts, isolated on three separate axes: each VM its own
+  # copy of /shared, no VM-to-VM traffic, and no messages between agents. Leave
+  # these out for a coordinating fleet.
+  storage:
+    shared: {scope: vm}
+  network:
+    default: {peers: none}
+  permissions:
+    default: {message: none}
+  apps:
+    session:
+      config:
+        # Context-fold thresholds; each key overrides the model's fold (set by the node),
+        # which overrides the session app's defaults.
+        fold:
+          c_hi: 96000
+          c_lo: 32000
+  lifetime:
+    seconds: 3600

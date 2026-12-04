@@ -1,0 +1,175 @@
+#!/bin/bash
+# multiplet-guest-features: ready-marker overlay-root volume-mounts
+# The host reads the line above from the image (images.guest_features) to know
+# what this guest supports; keep it when editing.
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+if [ "$$" = 1 ]; then
+  # diskModel "overlay": the kernel runs this script as init (init=... with
+  # overlay_root=vdb). /dev/vda is the image, attached read-only and shared by
+  # every VM of the image; /dev/vdb is this VM's own writable ext4. Root becomes
+  # an overlayfs (lower = the image, upper = vdb:/root), then systemd starts as
+  # it does on a cloned disk. Everything the VM writes lands on vdb, which is
+  # what the host keeps across stop and resume. Any failure ends PID 1, so the
+  # kernel panics, the VM exits and the host reports it exited during boot.
+  trap 'echo "agent-boot: overlay root setup failed" >&2' ERR
+  mount -t proc proc /proc
+  UPPER=$(sed -n 's/.*overlay_root=\([^ ]*\).*/\1/p' /proc/cmdline)
+  [ -n "$UPPER" ]
+  [ -b "/dev/$UPPER" ] || mount -t devtmpfs devtmpfs /dev
+  mount -t tmpfs -o mode=0755,size=1m tmpfs /run
+  mkdir /run/upper /run/root
+  mount -t ext4 -o noatime "/dev/$UPPER" /run/upper
+  mkdir -p /run/upper/root /run/upper/work
+  mount -t overlay overlay -o lowerdir=/,upperdir=/run/upper/root,workdir=/run/upper/work /run/root
+  mkdir -p /run/root/.multiplet-lower
+  cd /run/root
+  pivot_root . .multiplet-lower
+  # Detach the image and the scratch mounts; the overlay keeps both layers.
+  # umount needs this root's /proc (systemd keeps an existing /proc).
+  mount -t proc proc /proc
+  umount -l /.multiplet-lower
+  rmdir /.multiplet-lower
+  trap - ERR
+  exec /sbin/init "$@"
+fi
+BOOT_UPTIME=$(cut -d' ' -f1 /proc/uptime)
+field() { for argument in $(cat /proc/cmdline); do case "$argument" in "$1="*) printf '%s' "${argument#*=}"; return;; esac; done; }
+IP=$(field ipa); GW=$(field gateway); VM=$(field vmid); RAM=$(field mem_mib); CPU=$(field cpus); NFS=$(field nfs); INTERNET=$(field internet); CAPTURE=$(field capture); PROXY_PORT=$(field proxy_port)
+# This boot's record is written once the volumes are mounted: the host's SSH readiness
+# check reads it, so a record left by an earlier boot must not count.
+rm -f /etc/multiplet-vm.json
+ip link set lo up
+ip link set eth0 up
+ip addr replace "$IP/24" dev eth0
+ip route replace default via "$GW"
+hostname "$VM"
+printf '127.0.0.1 localhost\n127.0.1.1 %s\n%s %s\n%s gateway\n%s fleet.internal\n' "$VM" "$IP" "$VM" "$GW" "$NFS" > /etc/hosts
+sed -i 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf
+rm -f /etc/resolv.conf
+printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:2 attempts:2\n' > /etc/resolv.conf
+ssh-keygen -A
+systemctl reset-failed ssh || true
+systemctl start ssh
+# The fleet registry: who is in this fleet, kept current by the host, read-only.
+REGISTRY=$(field registry)
+if [ -n "$REGISTRY" ]; then
+  mkdir -p /fleet
+  if ! mountpoint -q /fleet; then
+    mount -t nfs4 -o ro,vers=4.2,proto=tcp,hard,timeo=600,retrans=2,retry=0,noatime,acregmin=1,acregmax=5,acdirmin=1,acdirmax=5 "$REGISTRY" /fleet || echo "agent-boot: /fleet did not mount" >&2
+  fi
+fi
+# The fleet's volumes: volume=<name>:<mount>:<ro|rw|vm>, one per volume, each exported
+# by the fleet's own NFS server ($NFS) at /volumes/<name>, a private one (vm) at
+# /volumes/<name>/<this VM>. A read-only one is exported read-only too, so root here
+# cannot write through it. A volume that does not mount fails the boot.
+VOLUMENOTE=""
+for argument in $(cat /proc/cmdline); do
+  case "$argument" in
+    volume=*)
+      spec=${argument#volume=}; name=${spec%%:*}; rest=${spec#*:}; target=${rest%:*}; access=${rest##*:}
+      export_path="/volumes/$name"; mode=rw
+      case "$access" in
+        ro) mode=ro; how="read-only (a dataset). /fleet/volumes.json names its source." ;;
+        vm) export_path="/volumes/$name/$VM"; how="private to this VM." ;;
+        *) how="shared with every VM in this fleet." ;;
+      esac
+      mkdir -p "$target"
+      if ! mountpoint -q "$target"; then
+        mount -t nfs4 -o "$mode",vers=4.2,proto=tcp,hard,timeo=600,retrans=2,retry=0,noatime,acregmin=1,acregmax=30,acdirmin=1,acdirmax=10,lookupcache=pos "$NFS:$export_path" "$target"
+      fi
+      VOLUMENOTE="$VOLUMENOTE
+$target is the volume $name, $how"
+      ;;
+  esac
+done
+# Per-fleet egress proxy: when policy forces interception, trust the
+# fleet CA from the read-only registry (never from a volume, which every VM of the
+# fleet can write) and point the guest at the proxy, which listens on the gateway.
+# Requires `ca-certificates` (`update-ca-certificates`) in the golden image.
+#
+# The proxy settings go in /etc/environment, which pam_env reads into every PAM
+# session: sshd's (UsePAM), for every command run over SSH, login shell or not (the
+# node runs an agent's commands as `ssh ... bash -s`), and su's and sudo's. A file
+# that only login shells read left those commands without the proxy. The lines are
+# rewritten on every boot (the port follows the fleet's network slot), removed when
+# the VM no longer uses the proxy; the image's own lines are kept.
+# The VM's resolvers (resolv.conf) are unreachable through the proxy. That does not
+# matter: a client that uses the proxy hands it the name to resolve, and one that
+# ignores the proxy has no route out either way.
+proxy_environment() {
+  local file=$1 url=$2 gateway=$3 kept
+  kept=$(grep -Ev '^(export[[:space:]]+)?(http_proxy|https_proxy|HTTP_PROXY|HTTPS_PROXY|no_proxy|NO_PROXY|REQUESTS_CA_BUNDLE|NODE_EXTRA_CA_CERTS|GIT_SSL_CAINFO)=' "$file" 2>/dev/null || true)
+  {
+    [ -z "$kept" ] || printf '%s\n' "$kept"
+    if [ -n "$url" ]; then
+      printf 'http_proxy=%s\nhttps_proxy=%s\nHTTP_PROXY=%s\nHTTPS_PROXY=%s\n' "$url" "$url" "$url" "$url"
+      printf 'no_proxy=localhost,127.0.0.1,10.0.0.0/8,fleet.internal,%s\nNO_PROXY=localhost,127.0.0.1,10.0.0.0/8,fleet.internal,%s\n' "$gateway" "$gateway"
+      # Toolchains that read their own trust variables instead of the system store.
+      printf 'REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt\nGIT_SSL_CAINFO=/etc/ssl/certs/ca-certificates.crt\n'
+      printf 'NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/multiplet-egress-ca.crt\n'
+    fi
+  } > "$file.multiplet"
+  chmod 644 "$file.multiplet"
+  mv "$file.multiplet" "$file"
+}
+PROXY_URL=""
+if [ "$CAPTURE" = "proxy" ] && [ -n "${PROXY_PORT:-}" ] && [ -f /fleet/egress-ca.pem ]; then
+  PROXY_URL="http://$GW:$PROXY_PORT"
+  install -m 644 /fleet/egress-ca.pem /usr/local/share/ca-certificates/multiplet-egress-ca.crt || true
+  update-ca-certificates >/dev/null 2>&1 || true
+  printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$PROXY_URL" "$PROXY_URL" > /etc/apt/apt.conf.d/99multiplet-proxy || true
+fi
+proxy_environment /etc/environment "$PROXY_URL" "$GW"
+# A disk an earlier agent-boot wrote holds the proxy settings of its last boot here,
+# which login shells would read over /etc/environment's.
+rm -f /etc/profile.d/multiplet-proxy.sh
+# A preemptible VM boots with its limit as RAM and its guarantee in
+# mem_guarantee_mib. Other VMs get exactly the previous record and note.
+GUARANTEE=$(field mem_guarantee_mib)
+if [ -n "$GUARANTEE" ]; then
+  RECORD=$(printf '{"vm":"%s","ip":"%s","vcpus":%s,"memoryMiB":%s,"memoryLimitMiB":%s,"internet":%s}' "$VM" "$IP" "$CPU" "$GUARANTEE" "$RAM" "$INTERNET")
+  RAMNOTE="RAM: $RAM MiB, of which $GUARANTEE MiB is guaranteed. Memory above the guarantee can be taken back when the host needs it: processes using it may be stopped by this VM's out-of-memory killer, or the VM restarted from its disk. You get a message when that happens."
+else
+  RECORD=$(printf '{"vm":"%s","ip":"%s","vcpus":%s,"memoryMiB":%s,"internet":%s}' "$VM" "$IP" "$CPU" "$RAM" "$INTERNET")
+  RAMNOTE="RAM: $RAM MiB."
+fi
+printf '%s\n' "$RECORD" > /etc/multiplet-vm.json.new
+mv /etc/multiplet-vm.json.new /etc/multiplet-vm.json
+if [ -n "$VOLUMENOTE" ]; then
+  SHARENOTE="Your private disk is mounted at /. Use the fleet's volumes below for inputs, collaboration and final
+outputs; build and temporary files belong on your private disk.$VOLUMENOTE"
+else
+  SHARENOTE="Your private disk is mounted at /. This fleet has no volumes: keep your work on your private disk."
+fi
+REGISTRYNOTE=""
+if mountpoint -q /fleet; then
+  REGISTRYNOTE="/fleet is this fleet's registry, kept current and read-only: fleet.json, agents.json (every agent, its VM and address), vms.json. See /fleet/README.md."
+fi
+# Older golden images appended this reminder to the agent's .bashrc without an
+# interactive guard. Non-interactive SSH commands source .bashrc too, which prepended
+# the banner to command output and broke JSON readers (such as `aff-watch stat`).
+# The agent's intro names the note instead, so strip the legacy line if present.
+remove_shell_banner() {
+  local rc=$1 banner='if [ -f "$HOME/WHAT-THIS-HOST-HAS.md" ]; then echo "Read ~/WHAT-THIS-HOST-HAS.md"; fi' kept
+  [ -f "$rc" ] && [ ! -L "$rc" ] && grep -qxF "$banner" "$rc" || return 0
+  kept=$(grep -vxF "$banner" "$rc" || true)
+  printf '%s\n' "$kept" > "$rc"
+}
+remove_shell_banner /home/agent/.bashrc
+cat > /home/agent/WHAT-THIS-HOST-HAS.md <<NOTE
+# Your Multiplet VM
+
+VM: $VM. Address: $IP. Guest vCPUs: $CPU. $RAMNOTE Internet enabled: $INTERNET.
+You may share this VM with other agents. Your agent identity is separate from the VM identity.
+$SHARENOTE
+$REGISTRYNOTE
+The CPU-time quota and binding are described in your agent environment. Respect the VM's memory limit.
+Background jobs live on this VM independently of individual agent lifecycles.
+NOTE
+chown agent:agent /home/agent/WHAT-THIS-HOST-HAS.md
+# Readiness marker (platform readiness "auto"): the host watches the serial
+# console for this line instead of polling SSH. sshd and the volumes are up.
+# The host's per-boot nonce ties the marker to this boot.
+printf '\nMULTIPLET_READY {"uptime":%s,"agentBootUptime":%s,"boot":"%s","metadata":%s}\n' \
+  "$(cut -d' ' -f1 /proc/uptime)" "$BOOT_UPTIME" "$(field boot_nonce)" "$(cat /etc/multiplet-vm.json)" > /dev/ttyS0 2>/dev/null || true

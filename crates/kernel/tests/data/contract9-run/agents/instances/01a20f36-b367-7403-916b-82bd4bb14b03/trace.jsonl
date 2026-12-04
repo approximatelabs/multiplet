@@ -1,0 +1,4 @@
+{"t":"clock","at_ms":1795551572666,"wall_ms":1795551572840}
+{"t":"render","turn":1,"prompt_tokens":28,"screen_tokens":0,"append":null,"render_ms":0.099729,"task":0,"at_ms":1795551572666}
+{"t":"generate","task":0,"at_ms":1795551572666,"prompt_tokens":28,"tokens":14,"ms":5.676678,"harness_queue_ms":0.01328,"first_token_ms":null,"tokens_per_s":2466.231130249065,"cached_tokens":null,"cut_off":false,"aborted":false,"rank":null,"tag":null,"model_meta":{"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6},"model":"local"},"request_id":"x","attempts":1}
+{"t":"reply","turn":1,"tokens":14,"calls":0,"problems":["no_action"],"cut_off":false,"at_ms":1795551572672}

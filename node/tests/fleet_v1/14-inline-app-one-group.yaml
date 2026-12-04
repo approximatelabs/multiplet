@@ -1,0 +1,20 @@
+# Fleet file scenario 14 a custom inline app for one group; everyone else runs the default session.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: builders-and-critics
+spec:
+  command: Build the CLI tool described in /shared/spec.md.
+  apps:
+    critic:
+      code: |
+        import { SessionAgent } from "@affordance/multiplet/session.tsx";
+        export function Main(props) {
+          return SessionAgent({...props, task: "You never write code. Read what others wrote and send precise critiques. " + props.task});
+        }
+  agents:
+    - {name: builder, count: 8}
+    - {name: critic, count: 2, app: critic}
+  storage:
+    shared: {seed: ./spec}
+  lifetime: {seconds: 7200}

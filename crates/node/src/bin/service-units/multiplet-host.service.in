@@ -1,0 +1,23 @@
+[Unit]
+Description=Multiplet privileged VM lifecycle service
+After=network-online.target sys-fs-cgroup.mount
+Wants=network-online.target
+RequiresMountsFor={app} {platform} {projects}
+
+[Service]
+Slice=multiplet.slice
+Type=simple
+WorkingDirectory={workdir}
+Delegate=yes
+DelegateSubgroup=daemon
+ExecStart={host_command}
+Restart=on-failure
+RestartSec=2
+KillMode=process
+# The VM pool is inside this group: at 1000 it would outweigh the console 10:1
+# and starve control operations. Its daemon subgroup takes 1000 within it.
+CPUWeight=100
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

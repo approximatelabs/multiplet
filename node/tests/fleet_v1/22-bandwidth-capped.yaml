@@ -1,0 +1,21 @@
+# Fleet file scenario 22 a bandwidth-capped downloader group.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: mirror
+spec:
+  command: Mirror the package indexes listed in /shared/sources.txt into /shared/mirror and verify checksums.
+  agents:
+    - name: downloader
+      count: 8
+      vm: {memoryMiB: 4096}
+    - name: verifier
+      count: 4
+  storage:
+    shared: {seed: ./sources}
+  network:
+    groups:
+      downloader:
+        egress: internet
+        bandwidthMbps: {down: 20}   # per VM; up: later
+  lifetime: {seconds: 14400}

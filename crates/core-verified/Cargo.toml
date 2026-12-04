@@ -1,0 +1,19 @@
+[package]
+name = "multiplet-core-verified"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+publish = false
+description = "Pure state machines of Multiplet's core, checked with Verus (see verify.sh)."
+
+[lib]
+name = "core_verified"
+
+# No dependencies, on purpose: the ghost code (specs and proofs) is compiled only
+# under Verus, which sets cfg(verus_keep_ghost). A plain cargo build sees ordinary Rust.
+[dependencies]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
+

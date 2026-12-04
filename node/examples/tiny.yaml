@@ -1,0 +1,29 @@
+# The smallest useful fleet with a built image: two agents, each on its own VM of
+# the worker group, sharing the default volume /shared. To seed it, add
+# `storage: {shared: {seed: ./dir}}` (multiplet run pushes the directory as a dataset).
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: tiny
+spec:
+  state: running
+  command: Write a short report on the guest's Linux distribution together, and leave it in /shared/results.
+  model: default
+  images:
+    worker:
+      setup: setup.sh
+  vms:
+    - name: worker
+      count: 2
+      image: worker
+      vcpu: 1
+      memoryMiB: 512
+  agents:
+    - name: agent
+      count: 2
+      vm: {group: worker}
+  lifetime:
+    seconds: 3600
+    warnings: [600, 60]
+    finish: cold
+  priority: 0

@@ -1,0 +1,18 @@
+# Fleet file scenario 02 best-of-N, fully isolated: N independent attempts at one task.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: best-of-n
+spec:
+  command: Make the slowest query in /shared/task faster. Write your result to /shared/results.
+  agents:
+    - name: attempt
+      count: 8
+      vm: {memoryMiB: 4096}
+  storage:
+    shared: {scope: vm, seed: ./task}
+  network:
+    default: {peers: none}
+  permissions:
+    default: {message: none}
+  lifetime: {seconds: 3600}

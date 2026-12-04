@@ -1,0 +1,13 @@
+/* The session agent's layout sheet, for its page and its
+   summary renders (both are SessionContext). The window is the binding's `context` (the profile's
+   contextTokens) less the reply's room; with no `context` there is no window and nothing drops.
+
+   History: past 85% of the window, whole protocol turns drop from the start in steps of a quarter
+   of the cap, so the cut moves rarely and the kept prefix stays cached. This is the backstop:
+   session.tsx folds from 75% of the window (or c_hi, if lower), so in normal work nothing drops
+   here; a burst of messages or a fold that cannot keep up is cut here instead of being sent. */
+SessionContext history { max-tokens: 85win; overflow: drop-start; drop-step: 25%; }
+
+/* Shell output is capped by layout, head and tail; the record keeps the full output, and
+   read_event reads it by the record's id. */
+SessionContext result[name="shell"] { max-tokens: 1500tok; overflow: clip-middle; more: "\n[... {hidden} tokens hidden; read_event(\"{id}\") for the full output ...]\n"; }

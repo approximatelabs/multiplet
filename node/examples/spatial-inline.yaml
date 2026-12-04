@@ -1,0 +1,113 @@
+# A shared 2D world as a model-free inline app (the agent "world", without a VM)
+# and 1024 residents, each on a small VM. Both inline apps receive their settings
+# via `config` (passed to the entry component as the `config` prop).
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: spatial-inline
+spec:
+  command: Explore this shared 2D world. Introduce yourself aloud to nearby agents,
+    move around, and work out an interesting way to organize together. You can use
+    your own Linux VM. There are no assigned roles.
+  model: default
+  apps:
+    world:
+      entry: World
+      machine: none
+      config:
+        width: 32
+        height: 32
+        radius: 3
+      code: |-
+        export function World({config = {}}) {
+          const {width = 32, height = 32, radius = 3} = config;
+          const [positions, setPositions] = useState({}, "positions");
+          const clamp = (n, max) => Math.max(0, Math.min(max - 1, Math.floor(n)));
+          useEvent("spatial_op", async p => {
+            const next = {...positions};
+            if (!next[p.from]) next[p.from] = {x: clamp(p.x || 0, width), y: clamp(p.y || 0, height)};
+            if (p.op == "walk") {
+              if (typeof p.x != "number" || typeof p.y != "number") {
+                await harness.send(p.from, {error: "x and y must be numbers"}, {event: p.reply});
+                return;
+              }
+              next[p.from] = {x: clamp(p.x, width), y: clamp(p.y, height)};
+            }
+            setPositions(next);
+            const here = next[p.from];
+            const nearby = [];
+            for (const id in next) {
+              const at = next[id];
+              if (id != p.from && Math.abs(at.x - here.x) + Math.abs(at.y - here.y) <= radius) nearby.push({id, x: at.x, y: at.y});
+            }
+            if (p.op == "say") {
+              if (typeof p.text != "string") {
+                await harness.send(p.from, {error: "text must be a string"}, {event: p.reply});
+                return;
+              }
+              for (const other of nearby) await harness.send(other.id, {speaker: p.from, text: p.text, x: here.x, y: here.y}, {event: "heard"});
+            }
+            await harness.send(p.from, {position: here, nearby, width, height, radius, heard_by: p.op == "say" ? nearby.map(a => a.id) : []}, {event: p.reply});
+          });
+          return <box label="world">{JSON.stringify(positions)}</box>;
+        }
+    resident:
+      entry: Resident
+      config:
+        width: 32
+      code: |-
+        import { SessionContext } from "@affordance/multiplet/session.tsx";
+        import { useLog } from "@affordance/lib/log.tsx";
+        import { useLoop } from "@affordance/lib/loop.tsx";
+        import { Tool } from "@affordance/lib/tool.tsx";
+
+        export function Resident({id, task, home_vm, config = {}}) {
+          const {width = 32} = config;
+          const [scene, setScene] = useState(null, "scene");
+          const [notes, setNotes] = useState("", "notes");
+          const log = useLog();
+          useEvent("heard", p => log.append({kind: "input", content: `${p.speaker} says aloud at (${p.x},${p.y}): ${p.text}`}));
+          async function ask(op, fields) {
+            const reply = "spatial." + String(harness.now()) + "." + String(harness.random());
+            const sent = await harness.send("world", {op, reply, ...fields}, {event: "spatial_op"});
+            if (!sent.delivered) return {error: "world is not ready; try again"};
+            const got = await harness.wait({ms: 10000, events: [reply]});
+            return got.woke == "event" ? got.payload : {error: "world did not reply"};
+          }
+          /** Move to a coordinate inside the world. */
+          async function walk({x, y}: {x: number, y: number}) {
+            const result = await ask("walk", {x, y}); setScene(result); return result;
+          }
+          /** Say text aloud. Only nearby agents hear it. */
+          async function say({text}: {text: string}) { return await ask("say", {text}); }
+          /** Run a command on your own VM. */
+          async function shell({command}: {command: string}) {
+            return await harness.machine.call({cmd: command, timeout_s: 60});
+          }
+          /** Save notes that stay visible as old conversation leaves the prompt. */
+          function remember({text}: {text: string}) { setNotes(text); return "saved"; }
+          /** Wait briefly while other agents work or talk. */
+          async function wait({seconds}: {seconds: number}) {
+            return await harness.wait({ms: Math.max(1, Math.min(seconds, 60)) * 1000, events: ["heard"]});
+          }
+          useLoop(log, {before: async () => {
+            const n = parseInt(id.slice(id.lastIndexOf("-") + 1)) || 0;
+            setScene(await ask("look", {x: n % width, y: Math.floor(n / width)}));
+            if (log.records.length > 80) await log.release(log.records.length - 60, ["kind", "name"]);
+            await harness.wait({ms: 1});
+          }});
+          return <SessionContext intro={`You are ${id}. ${task}\nYour persistent notes: ${notes}`} log={log.records.slice(-60)}>
+            <box label="surroundings">{JSON.stringify(scene)}</box>
+            <Tool fn={walk}/><Tool fn={say}/><Tool fn={remember}/><Tool fn={wait}/>
+            {home_vm != null ? <Tool fn={shell}/> : ""}
+          </SessionContext>;
+        }
+  agents:
+    - {name: world, vm: none, app: world}
+    - name: resident
+      count: 1024
+      app: resident
+      vm: {cpuQuota: 0.1, cpuLimit: 0.1, memoryMiB: 512}
+  lifetime:
+    mode: manual
+    finish: cold

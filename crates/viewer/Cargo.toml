@@ -1,0 +1,33 @@
+[package]
+name = "multiplet-viewer"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = ["pack"]
+pack = ["multiplet-archive/pack"]
+
+[dependencies]
+multiplet-archive = { path = "../archive", default-features = false }
+multiplet-config = { path = "../config" }
+multiplet-kernel = { path = "../kernel", features = ["fetch"] }
+multiplet-spec = { path = "../spec" }
+fancy-regex = "0.17"
+chrono = "0.4"
+flate2 = "1"
+http = "1"
+indexmap = { version = "2", features = ["serde"] }
+libc = "0.2"
+regex = "1"
+rusqlite = { version = "0.32", features = ["trace", "bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order", "float_roundtrip", "raw_value"] }
+sha2 = "0.10"
+shlex = "2"
+
+[dev-dependencies]
+tempfile = "3"
+

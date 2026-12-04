@@ -1,0 +1,51 @@
+# Test-only programs here are named harness_*: the workspace has one target directory, and
+# hostmisc and nodecore ship programs called launcher, vm_exec and image_validation_worker.
+[package]
+name = "multiplet-harness"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+description = "Configures and supervises Multiplet agent runtimes"
+publish = false
+
+[lib]
+name = "harness"
+path = "src/lib.rs"
+
+[[bin]]
+name = "harness_launcher"
+path = "src/bin/launcher.rs"
+
+[[bin]]
+name = "harness_vm_exec"
+path = "../nodecore/src/bin/vm_exec.rs"
+
+[[bin]]
+name = "harness_image_validation_worker"
+path = "../nodecore/src/bin/image_validation_worker.rs"
+
+[dependencies]
+multiplet-config = { path = "../config" }
+kernel = { package = "multiplet-kernel", path = "../kernel", features = ["fetch"] }
+nodecore = { package = "multiplet-nodecore", path = "../nodecore" }
+multiplet-spec = { path = "../spec" }
+hostmisc = { package = "multiplet-hostmisc", path = "../hostmisc" }
+hostbase = { package = "multiplet-hostbase", path = "../hostbase" }
+serde = { version = "1", features = ["derive"] }
+indexmap = { version = "2", features = ["serde"] }
+# preserve_order keeps map key order; float_roundtrip keeps 1 distinct from 1.0 on read.
+# arbitrary_precision stays off: it breaks serde derives on flattened records.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+sha2 = "0.10"
+libc = "0.2"
+xattr = "1.7"
+socket2 = "0.6"
+resources = { package = "multiplet-resources", path = "../resources" }
+network = { package = "multiplet-network", path = "../network" }
+multiplet-meter = { path = "../meter" }
+
+[dev-dependencies]
+regex = "1"
+tempfile = "3"
+

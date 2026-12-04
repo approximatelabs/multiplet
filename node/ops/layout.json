@@ -1,0 +1,4 @@
+{
+  "comment": "The state layouts understood by this release. A switch that adds or removes a feature runs its registered layout migration up or down, drained; any other difference is refused. Only effects-per-fleet is registered (the shared effects log split into one log per fleet, its down refused once split). The features before it are finished one-time migrations every supported release declares; they stay listed so a switch between supported releases sees no difference.",
+  "features": ["fleet-control", "disk-quota-split", "fleet-phase-fold", "usage-effects-log", "usage-import-order", "node-public-api", "dead-state-cleanup", "effects-per-fleet"]
+}

@@ -1,0 +1,2562 @@
+=== multiplet --help
+exit 0
+stdout| Run fleets of AI agents on your own control plane or on multiplet.ai.
+stdout| 
+stdout| Usage: multiplet [OPTIONS] <COMMAND>
+stdout| 
+stdout| Commands:
+stdout|   login       Store an endpoint and token for later commands
+stdout|   logout      Forget the stored token
+stdout|   validate    Check a fleet file locally and with the endpoint without spending credits
+stdout|   run         Launch a fleet from a fleet file
+stdout|   build       Prebuild an image from a setup script
+stdout|   queue       List waiting fleets in start order, with their reasons
+stdout|   list        List fleets
+stdout|   status      Show a fleet by ID or display name
+stdout|   watch       Follow a fleet to its stop. Exit 1 if it failed
+stdout|   message     Send a message to a fleet's agents
+stdout|   ask         Send a message and print replies as they arrive, then show who has yet to reply
+stdout|   outbox      Print what a fleet's agents publish as JSON lines
+stdout|   replies     Show who has answered a request and who has yet to reply
+stdout|   delete      Permanently delete a stopped fleet and its saved runs
+stdout|   stop        Stop a fleet and save its run
+stdout|   resume      Continue a stopped fleet whose run is still on its node
+stdout|   prioritize  Set a queued fleet's priority. Higher priorities start first
+stdout|   logs        Print a fleet's event log as JSON lines
+stdout|   extend      Add running time to a fleet
+stdout|   files       List a directory in one of a fleet's writable volumes
+stdout|   pull        Download a file or directory from a fleet's writable volume
+stdout|   download    Download a fleet's writable volume or a path within it
+stdout|   image       Show a prebuilt image by tag
+stdout|   build-log   Show a fleet's image build logs
+stdout|   dataset     Manage versioned datasets
+stdout|   model       Manage named model endpoints
+stdout|   secret      Manage secrets referenced by fleet files and model endpoints
+stdout|   limits      Show the endpoint's limits, sizes, models and apps
+stdout|   capacity    Show each node's resource budget, held and free capacity
+stdout|   account     Show account and credit information on the hosted service
+stdout|   usage       Show usage accounting for a fleet or agent
+stdout|   config      List or change the local node's configuration
+stdout|   node        Operate a node through the installed multiplet-node binary
+stdout|   archive     Pack, list, search, read, diff and extract run archives
+stdout|   view        Explore an archived or live run in the browser
+stdout| 
+stdout| Options:
+stdout|       --endpoint <ENDPOINT>      Control plane or hosted API URL (fallback: MULTIPLET_ENDPOINT)
+stdout|       --token-file <TOKEN_FILE>  File holding the admin token or API key (fallback: MULTIPLET_TOKEN_FILE)
+stdout|   -h, --help                     Print help
+
+=== multiplet status
+exit 2
+stderr| error: the following required arguments were not provided:
+stderr|   <FLEET>
+stderr| 
+stderr| Usage: multiplet status <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet no-such-command
+exit 2
+stderr| error: unrecognized subcommand 'no-such-command'
+stderr| 
+stderr| Usage: multiplet [OPTIONS] <COMMAND>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet login http://stub/v1
+> GET /v1/limits
+exit 0
+stdout| {
+stdout|   "endpoint": "http://stub/v1",
+stdout|   "api": "hosted",
+stdout|   "token_file": "~/.config/multiplet/token",
+stdout|   "verified": true
+stdout| }
+
+file token 600| {"origin":"http://stub","token":"mpt_aaaaaaaaaaaaaaaaaaaaaaaaaa"}
+file config.json 644| {"endpoint":"http://stub/v1"}
+=== multiplet login --no-verify http://127.0.0.1:9/v1
+exit 0
+stdout| {
+stdout|   "endpoint": "http://127.0.0.1:9/v1",
+stdout|   "api": "hosted",
+stdout|   "token_file": "~/.config/multiplet/token",
+stdout|   "verified": false
+stdout| }
+
+file token 600| {"origin":"http://127.0.0.1:9","token":"mpt_bbbbbbbbbbbbbbbbbbbbbbbbbb"}
+file config.json 644| {"endpoint":"http://127.0.0.1:9/v1"}
+=== multiplet login --no-verify http://cp.example:8200
+exit 2
+stderr| multiplet: no token given
+
+=== multiplet login --no-verify http://api.example/v1
+exit 2
+stderr| multiplet: refusing to send an mpt_ API key over plain http to http://api.example: use https
+
+=== multiplet logout
+exit 0
+stdout| {
+stdout|   "token_removed": false,
+stdout|   "token_file": "~/.config/multiplet/token"
+stdout| }
+
+=== multiplet logout
+exit 0
+stdout| {
+stdout|   "token_removed": true,
+stdout|   "token_file": "~/.config/multiplet/token"
+stdout| }
+
+=== multiplet limits
+> GET /v1/limits
+exit 0
+stdout| {
+stdout|   "max_agents": 8,
+stdout|   "credits": 12.5
+stdout| }
+
+=== multiplet limits
+> GET /v1/limits
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/limits: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet limits
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet limits --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet limits [OPTIONS]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet account
+> GET /v1/me
+exit 0
+stdout| {
+stdout|   "account": "acct-1",
+stdout|   "credits": 12.5
+stdout| }
+
+=== multiplet account
+> GET /v1/me
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/me: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet account
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet account --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet account [OPTIONS]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet account
+exit 2
+stderr| multiplet: account exists only on the hosted service (multiplet.ai). http://stub/cp/v1 is a self-hosted control plane: it has no accounts or credits, and its admin token acts with every scope
+
+=== multiplet account
+exit 2
+stderr| multiplet: account exists only on the hosted service (multiplet.ai). http://stub/cp/v1 is a self-hosted control plane: it has no accounts or credits, and its admin token acts with every scope
+
+=== multiplet account
+exit 2
+stderr| multiplet: account exists only on the hosted service (multiplet.ai). http://stub/cp/v1 is a self-hosted control plane: it has no accounts or credits, and its admin token acts with every scope
+
+=== multiplet account --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet account [OPTIONS]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet capacity
+> GET /cp/v1/capacity
+exit 0
+stdout| {
+stdout|   "nodes": [
+stdout|     {
+stdout|       "name": "n1",
+stdout|       "free_mib": 1024
+stdout|     }
+stdout|   ]
+stdout| }
+
+=== multiplet capacity
+> GET /cp/v1/capacity
+exit 1
+stderr| multiplet: HTTP 403 GET /cp/v1/capacity: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet capacity
+exit 1
+stderr| multiplet: cannot reach http://stub/cp/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet capacity --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet capacity [OPTIONS]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet capacity
+exit 2
+stderr| multiplet: capacity exists only on a self-hosted control plane: it shows the operator its nodes. The hosted service places fleets for you; `multiplet limits` shows what your account may use
+
+=== multiplet capacity
+exit 2
+stderr| multiplet: capacity exists only on a self-hosted control plane: it shows the operator its nodes. The hosted service places fleets for you; `multiplet limits` shows what your account may use
+
+=== multiplet capacity
+exit 2
+stderr| multiplet: capacity exists only on a self-hosted control plane: it shows the operator its nodes. The hosted service places fleets for you; `multiplet limits` shows what your account may use
+
+=== multiplet capacity --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet capacity [OPTIONS]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet queue
+> GET /v1/queue
+exit 0
+stdout| {
+stdout|   "items": [
+stdout|     {
+stdout|       "fleet_id": "01900000-0000-7000-8000-000000000001",
+stdout|       "position": 1
+stdout|     }
+stdout|   ]
+stdout| }
+
+=== multiplet queue
+> GET /v1/queue
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/queue: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet queue
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet queue --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet queue [OPTIONS]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet usage 01900000-0000-7000-8000-000000000001 --agent a1 --limit 5
+> GET /v1/usage?limit=5&fleet_id=01900000-0000-7000-8000-000000000001&agent_id=a1
+exit 0
+stdout| {
+stdout|   "items": [
+stdout|     {
+stdout|       "fleet_id": "01900000-0000-7000-8000-000000000001",
+stdout|       "input_tokens": 100,
+stdout|       "cpu_seconds": 2.5
+stdout|     }
+stdout|   ],
+stdout|   "next_cursor": null
+stdout| }
+
+=== multiplet usage 01900000-0000-7000-8000-000000000001 --agent a1 --limit 5
+> GET /v1/usage?limit=5&fleet_id=01900000-0000-7000-8000-000000000001&agent_id=a1
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/usage: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet usage 01900000-0000-7000-8000-000000000001 --agent a1 --limit 5
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet usage 01900000-0000-7000-8000-000000000001 --agent a1 --limit 5 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet usage --agent <AGENT> --limit <LIMIT> <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet list
+> GET /v1/fleets?order=desc&limit=100
+exit 0
+stdout| {
+stdout|   "items": [
+stdout|     {
+stdout|       "fleet_id": "01900000-0000-7000-8000-000000000001",
+stdout|       "display_name": "two words",
+stdout|       "phase": "running"
+stdout|     }
+stdout|   ],
+stdout|   "next_cursor": "01900000-0000-7000-8000-000000000001"
+stdout| }
+
+=== multiplet list
+> GET /v1/fleets?order=desc&limit=100
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet list
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet list --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet list [OPTIONS]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet list --name two words --state stopped
+> GET /v1/fleets?name=two+words&state=stopped&limit=100
+exit 0
+stdout| {
+stdout|   "items": []
+stdout| }
+
+=== multiplet list --name two words --state stopped
+> GET /v1/fleets?name=two+words&state=stopped&limit=100
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet list --name two words --state stopped
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet list --name two words --state stopped --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet list --name <NAME> --state <STATE>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet list --state paused
+exit 2
+stderr| error: invalid value 'paused' for '--state <STATE>'
+stderr|   [possible values: running, stopped, deleting]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet list --state paused
+exit 2
+stderr| error: invalid value 'paused' for '--state <STATE>'
+stderr|   [possible values: running, stopped, deleting]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet list --state paused
+exit 2
+stderr| error: invalid value 'paused' for '--state <STATE>'
+stderr|   [possible values: running, stopped, deleting]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet list --state paused --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet list --state <STATE>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet status 01900000-0000-7000-8000-000000000001
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 0
+stdout| {
+stdout|   "phase": "starting",
+stdout|   "error": null,
+stdout|   "agents": 2
+stdout| }
+
+=== multiplet status 01900000-0000-7000-8000-000000000001
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet status 01900000-0000-7000-8000-000000000001
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet status 01900000-0000-7000-8000-000000000001 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet status <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet status 01900000-0000-7000-8000-000000000001 --live
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/live
+exit 0
+stdout| {
+stdout|   "phase": "running",
+stdout|   "agents": [
+stdout|     {
+stdout|       "id": "a1",
+stdout|       "state": "busy"
+stdout|     }
+stdout|   ]
+stdout| }
+
+=== multiplet status 01900000-0000-7000-8000-000000000001 --live
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/live
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/live: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet status 01900000-0000-7000-8000-000000000001 --live
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet status 01900000-0000-7000-8000-000000000001 --live --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet status --live <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet status my-fleet
+> GET /v1/fleets?name=my-fleet&limit=2
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 0
+stdout| {
+stdout|   "phase": "running"
+stdout| }
+
+=== multiplet status my-fleet
+> GET /v1/fleets?name=my-fleet&limit=2
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet status my-fleet
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet status my-fleet --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet status <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet status nobody
+> GET /v1/fleets?name=nobody&limit=2
+exit 1
+stderr| multiplet: no fleet named "nobody"
+
+=== multiplet status nobody
+> GET /v1/fleets?name=nobody&limit=2
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet status nobody
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet status nobody --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet status <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet status Twice
+> GET /v1/fleets?name=Twice&limit=2
+exit 1
+stderr| multiplet: more than one fleet named "Twice"
+
+=== multiplet status Twice
+> GET /v1/fleets?name=Twice&limit=2
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet status Twice
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet status Twice --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet status <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet watch 01900000-0000-7000-8000-000000000001 --interval 0
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 0
+stdout| hh:mm:ss starting agents=2 active=0s
+stdout| hh:mm:ss running agents=2 active=3s submitted=2026-11-22T10:00:00Z
+stdout| hh:mm:ss running agents=2 active=4s submitted=2026-11-22T10:00:00Z built=2026-11-22T10:00:02Z admitted=2026-11-22T10:00:03Z booted=2026-11-22T10:00:04Z first_model_call=2026-11-22T10:00:05Z
+stdout| hh:mm:ss queued #2: capacity
+stdout| hh:mm:ss waiting waiting for a node
+stdout| hh:mm:ss stopped reason=requested; resume continues it
+
+=== multiplet watch 01900000-0000-7000-8000-000000000001 --interval 0
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet watch 01900000-0000-7000-8000-000000000001 --interval 0
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet watch 01900000-0000-7000-8000-000000000001 --interval 0 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet watch --interval <INTERVAL> <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet watch 01900000-0000-7000-8000-000000000001 --interval 0
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 1
+stdout| hh:mm:ss stopped reason=start_failed: boom]0;owned
+
+=== multiplet watch 01900000-0000-7000-8000-000000000001 --interval 0
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet watch 01900000-0000-7000-8000-000000000001 --interval 0
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet watch 01900000-0000-7000-8000-000000000001 --interval 0 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet watch --interval <INTERVAL> <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet build-log 01900000-0000-7000-8000-000000000001 --image prepared --tail-bytes 2048
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/build-log?image=prepared&tail_bytes=2048
+exit 0
+stdout| {
+stdout|   "items": [
+stdout|     {
+stdout|       "log": "setup ran"
+stdout|     }
+stdout|   ]
+stdout| }
+
+=== multiplet build-log 01900000-0000-7000-8000-000000000001 --image prepared --tail-bytes 2048
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/build-log?image=prepared&tail_bytes=2048
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/build-log: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet build-log 01900000-0000-7000-8000-000000000001 --image prepared --tail-bytes 2048
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet build-log 01900000-0000-7000-8000-000000000001 --image prepared --tail-bytes 2048 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet build-log --image <IMAGE> --tail-bytes <TAIL_BYTES> <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet image img-sha256-22
+> GET /v1/images/img-sha256-22
+exit 0
+stdout| {
+stdout|   "tag": "img-sha256-22",
+stdout|   "state": "ready"
+stdout| }
+
+=== multiplet image img-sha256-22
+> GET /v1/images/img-sha256-22
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/images/img-sha256-22: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet image img-sha256-22
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet image img-sha256-22 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet image <TAG>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet logs 01900000-0000-7000-8000-000000000001
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/events?limit=500
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/events?after=1&limit=500
+exit 0
+stdout| {"seq":1,"event":"booted"}
+
+=== multiplet logs 01900000-0000-7000-8000-000000000001
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/events?limit=500
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/events: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet logs 01900000-0000-7000-8000-000000000001
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet logs 01900000-0000-7000-8000-000000000001 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet logs <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet logs 01900000-0000-7000-8000-000000000001 --after 5
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/events?after=5&limit=500
+exit 0
+
+=== multiplet logs 01900000-0000-7000-8000-000000000001 --after 5
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/events?after=5&limit=500
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/events: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet logs 01900000-0000-7000-8000-000000000001 --after 5
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet logs 01900000-0000-7000-8000-000000000001 --after 5 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet logs --after <AFTER> <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet outbox 01900000-0000-7000-8000-000000000001 --agent a b --kind metric --reply-to req
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox?after=0&limit=1000&agent=a%2Cb&kind=metric&reply_to=req
+exit 0
+stdout| {"seq":1,"text":"done\u001b[2J \u00e9"}
+
+=== multiplet outbox 01900000-0000-7000-8000-000000000001 --agent a b --kind metric --reply-to req
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox?after=0&limit=1000&agent=a%2Cb&kind=metric&reply_to=req
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet outbox 01900000-0000-7000-8000-000000000001 --agent a b --kind metric --reply-to req
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet outbox 01900000-0000-7000-8000-000000000001 --agent a b --kind metric --reply-to req --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet outbox --agent <AGENT>... --kind <KIND>... --reply-to <REQUEST_ID> <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet replies 01900000-0000-7000-8000-000000000001 req-1
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox/requests/req-1
+exit 0
+stdout| {
+stdout|   "answered": 0,
+stdout|   "targets": 1,
+stdout|   "replies": [],
+stdout|   "pending": [
+stdout|     "a1"
+stdout|   ]
+stdout| }
+
+=== multiplet replies 01900000-0000-7000-8000-000000000001 req-1
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox/requests/req-1
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox/requests/req-1: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet replies 01900000-0000-7000-8000-000000000001 req-1
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet replies 01900000-0000-7000-8000-000000000001 req-1 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet replies <FLEET> <REQUEST_ID>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet replies 01900000-0000-7000-8000-000000000001 req-1 --follow --timeout 0
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox/requests/req-1
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox?after=0&reply_to=req-1&limit=1000&wait_s=0
+exit 3
+stderr| {"request_id": "req-1", "targets": 1, "answered": 0, "replies": [], "pending": ["a1"]}
+
+=== multiplet replies 01900000-0000-7000-8000-000000000001 req-1 --follow --timeout 0
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox/requests/req-1
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox/requests/req-1: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet replies 01900000-0000-7000-8000-000000000001 req-1 --follow --timeout 0
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet replies 01900000-0000-7000-8000-000000000001 req-1 --follow --timeout 0 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet replies --follow --timeout <TIMEOUT> <FLEET> <REQUEST_ID>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet message 01900000-0000-7000-8000-000000000001 two words --to a b --request-id req --yes
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "message", "args": {"text": "two words", "targets": ["a", "b"]}}
+exit 0
+stdout| {
+stdout|   "status": "accepted",
+stdout|   "phase": "queued"
+stdout| }
+
+=== multiplet message 01900000-0000-7000-8000-000000000001 two words --to a b --request-id req --yes
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "message", "args": {"text": "two words", "targets": ["a", "b"]}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet message 01900000-0000-7000-8000-000000000001 two words --to a b --request-id req --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet message 01900000-0000-7000-8000-000000000001 two words --to a b --request-id req --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet message --to <AGENT>... --request-id <REQUEST_ID> --yes <FLEET> <TEXT>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet message 01900000-0000-7000-8000-000000000001 hello
+exit 2
+stderr| multiplet: message can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet message 01900000-0000-7000-8000-000000000001 hello
+exit 2
+stderr| multiplet: message can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet message 01900000-0000-7000-8000-000000000001 hello
+exit 2
+stderr| multiplet: message can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet message 01900000-0000-7000-8000-000000000001 hello --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet message <FLEET> <TEXT>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet message my-fleet hello --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/fleets/my-fleet/operations",
+stdout|   "request_id": "req",
+stdout|   "op": "message",
+stdout|   "args": {
+stdout|     "text": "hello"
+stdout|   },
+stdout|   "expect_display_name": "my-fleet"
+stdout| }
+
+=== multiplet message my-fleet hello --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/fleets/my-fleet/operations",
+stdout|   "request_id": "req",
+stdout|   "op": "message",
+stdout|   "args": {
+stdout|     "text": "hello"
+stdout|   },
+stdout|   "expect_display_name": "my-fleet"
+stdout| }
+
+=== multiplet message my-fleet hello --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/fleets/my-fleet/operations",
+stdout|   "request_id": "req",
+stdout|   "op": "message",
+stdout|   "args": {
+stdout|     "text": "hello"
+stdout|   },
+stdout|   "expect_display_name": "my-fleet"
+stdout| }
+
+=== multiplet message my-fleet hello --request-id req --dry-run --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet message --request-id <REQUEST_ID> --dry-run <FLEET> <TEXT>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet ask 01900000-0000-7000-8000-000000000001 hi --request-id req --yes --timeout 5
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "message", "args": {"text": "hi"}}
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox/requests/req
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox?after=0&reply_to=req&limit=1000&wait_s=0
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox/requests/req
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/outbox?after=3&reply_to=req&limit=1000&wait_s=0
+exit 0
+stdout| {"seq":3,"reply_to":"req","text":"hello back"}
+stderr| {"request_id": "req", "status": "accepted", "phase": "delivered"}
+stderr| {"request_id": "req", "targets": 1, "answered": 1, "replies": 1, "pending": []}
+
+=== multiplet ask 01900000-0000-7000-8000-000000000001 hi --request-id req --yes --timeout 5
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "message", "args": {"text": "hi"}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet ask 01900000-0000-7000-8000-000000000001 hi --request-id req --yes --timeout 5
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet ask 01900000-0000-7000-8000-000000000001 hi --request-id req --yes --timeout 5 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet ask --request-id <REQUEST_ID> --yes --timeout <TIMEOUT> <FLEET> <TEXT>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet ask 01900000-0000-7000-8000-000000000001 hi --request-id req --yes --timeout 0
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "message", "args": {"text": "hi"}}
+exit 0
+stdout| {
+stdout|   "request_id": "req",
+stdout|   "status": "accepted",
+stdout|   "phase": "delivered",
+stdout|   "operation_id": 7
+stdout| }
+stderr| {"request_id": "req", "status": "accepted", "phase": "delivered"}
+
+=== multiplet ask 01900000-0000-7000-8000-000000000001 hi --request-id req --yes --timeout 0
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "message", "args": {"text": "hi"}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet ask 01900000-0000-7000-8000-000000000001 hi --request-id req --yes --timeout 0
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet ask 01900000-0000-7000-8000-000000000001 hi --request-id req --yes --timeout 0 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet ask --request-id <REQUEST_ID> --yes --timeout <TIMEOUT> <FLEET> <TEXT>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet stop 01900000-0000-7000-8000-000000000001 --request-id req --yes
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "stop", "args": {}}
+exit 0
+stdout| {
+stdout|   "status": "accepted",
+stdout|   "phase": "delivered",
+stdout|   "operation_id": 7
+stdout| }
+
+=== multiplet stop 01900000-0000-7000-8000-000000000001 --request-id req --yes
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "stop", "args": {}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet stop 01900000-0000-7000-8000-000000000001 --request-id req --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet stop 01900000-0000-7000-8000-000000000001 --request-id req --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet stop --request-id <REQUEST_ID> --yes <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet stop my-fleet --request-id req --yes
+> GET /v1/fleets?name=my-fleet&limit=2
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "stop", "args": {}, "expect_display_name": "my-fleet"}
+exit 0
+stdout| {
+stdout|   "status": "accepted",
+stdout|   "phase": "delivered",
+stdout|   "operation_id": 7
+stdout| }
+
+=== multiplet stop my-fleet --request-id req --yes
+> GET /v1/fleets?name=my-fleet&limit=2
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet stop my-fleet --request-id req --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet stop my-fleet --request-id req --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet stop --request-id <REQUEST_ID> --yes <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet resume 01900000-0000-7000-8000-000000000001 --request-id req --yes
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "resume", "args": {}}
+exit 0
+stdout| {
+stdout|   "status": "accepted",
+stdout|   "phase": "delivered",
+stdout|   "operation_id": 7
+stdout| }
+
+=== multiplet resume 01900000-0000-7000-8000-000000000001 --request-id req --yes
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "resume", "args": {}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet resume 01900000-0000-7000-8000-000000000001 --request-id req --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet resume 01900000-0000-7000-8000-000000000001 --request-id req --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet resume --request-id <REQUEST_ID> --yes <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet resume 01900000-0000-7000-8000-000000000001 --request-id req
+exit 2
+stderr| multiplet: resume can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet resume 01900000-0000-7000-8000-000000000001 --request-id req
+exit 2
+stderr| multiplet: resume can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet resume 01900000-0000-7000-8000-000000000001 --request-id req
+exit 2
+stderr| multiplet: resume can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet resume 01900000-0000-7000-8000-000000000001 --request-id req --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet resume --request-id <REQUEST_ID> <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet prioritize 01900000-0000-7000-8000-000000000001 -18446744073709551617 --request-id req --yes
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "prioritize", "args": {"priority": -18446744073709551617}}
+exit 0
+stdout| {
+stdout|   "status": "accepted",
+stdout|   "phase": "delivered",
+stdout|   "operation_id": 7
+stdout| }
+
+=== multiplet prioritize 01900000-0000-7000-8000-000000000001 -18446744073709551617 --request-id req --yes
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "prioritize", "args": {"priority": -18446744073709551617}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet prioritize 01900000-0000-7000-8000-000000000001 -18446744073709551617 --request-id req --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet prioritize 01900000-0000-7000-8000-000000000001 -18446744073709551617 --request-id req --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet prioritize --request-id <REQUEST_ID> --yes <FLEET> <PRIORITY>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet extend 01900000-0000-7000-8000-000000000001 3600 --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/fleets/01900000-0000-7000-8000-000000000001/operations",
+stdout|   "request_id": "req",
+stdout|   "op": "extend",
+stdout|   "args": {
+stdout|     "seconds": <s>
+stdout|   }
+stdout| }
+
+=== multiplet extend 01900000-0000-7000-8000-000000000001 3600 --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/fleets/01900000-0000-7000-8000-000000000001/operations",
+stdout|   "request_id": "req",
+stdout|   "op": "extend",
+stdout|   "args": {
+stdout|     "seconds": <s>
+stdout|   }
+stdout| }
+
+=== multiplet extend 01900000-0000-7000-8000-000000000001 3600 --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/fleets/01900000-0000-7000-8000-000000000001/operations",
+stdout|   "request_id": "req",
+stdout|   "op": "extend",
+stdout|   "args": {
+stdout|     "seconds": <s>
+stdout|   }
+stdout| }
+
+=== multiplet extend 01900000-0000-7000-8000-000000000001 3600 --request-id req --dry-run --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet extend --request-id <REQUEST_ID> --dry-run <FLEET> <SECONDS>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet extend 01900000-0000-7000-8000-000000000001 3600 --request-id req --yes
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "extend", "args": {"seconds": <s>}}
+exit 0
+stdout| {
+stdout|   "status": "accepted",
+stdout|   "phase": "delivered",
+stdout|   "operation_id": 7
+stdout| }
+
+=== multiplet extend 01900000-0000-7000-8000-000000000001 3600 --request-id req --yes
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations
+>   {"request_id": "req", "op": "extend", "args": {"seconds": <s>}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets/01900000-0000-7000-8000-000000000001/operations: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet extend 01900000-0000-7000-8000-000000000001 3600 --request-id req --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet extend 01900000-0000-7000-8000-000000000001 3600 --request-id req --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet extend --request-id <REQUEST_ID> --yes <FLEET> <SECONDS>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001
+exit 2
+stderr| multiplet: delete can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001
+exit 2
+stderr| multiplet: delete can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001
+exit 2
+stderr| multiplet: delete can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet delete <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --dry-run
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001?dry_run=1
+exit 0
+stdout| {
+stdout|   "fleet_id": "01900000-0000-7000-8000-000000000001",
+stdout|   "complete": false,
+stdout|   "pending": [
+stdout|     "verification"
+stdout|   ],
+stdout|   "outcome": "pending",
+stdout|   "reason": "would delete"
+stdout| }
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --dry-run
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001?dry_run=1
+exit 1
+stderr| multiplet: HTTP 403 DELETE /v1/fleets/01900000-0000-7000-8000-000000000001: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --dry-run
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --dry-run --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet delete --dry-run <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 0
+stdout| {
+stdout|   "fleet_id": "01900000-0000-7000-8000-000000000001",
+stdout|   "complete": true,
+stdout|   "pending": [],
+stdout|   "outcome": "complete",
+stdout|   "reason": ""
+stdout| }
+stderr| multiplet: Deleting 01900000-0000-7000-8000-000000000001 (verification): verification: control storage: verification failed
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 1
+stderr| multiplet: HTTP 403 DELETE /v1/fleets/01900000-0000-7000-8000-000000000001: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet delete --yes <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 1
+stdout| {
+stdout|   "fleet_id": "01900000-0000-7000-8000-000000000001",
+stdout|   "complete": false,
+stdout|   "pending": [
+stdout|     "verification"
+stdout|   ],
+stdout|   "outcome": "failed",
+stdout|   "reason": "verification: left behind: control record: queue"
+stdout| }
+stderr| multiplet: Deleting 01900000-0000-7000-8000-000000000001 (verification): verification: left behind: control record: queue
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 1
+stderr| multiplet: HTTP 403 DELETE /v1/fleets/01900000-0000-7000-8000-000000000001: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet delete --yes <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 1
+stdout| {
+stdout|   "fleet_id": "01900000-0000-7000-8000-000000000001",
+stdout|   "complete": false,
+stdout|   "pending": [
+stdout|     "verification"
+stdout|   ],
+stdout|   "reason": "verification: control storage: residual bytes"
+stdout| }
+stderr| multiplet: Deleting 01900000-0000-7000-8000-000000000001 (verification): verification: control storage: residual bytes
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 1
+stderr| multiplet: HTTP 403 DELETE /v1/fleets/01900000-0000-7000-8000-000000000001: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet delete --yes <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 0
+stdout| {
+stdout|   "fleet_id": "01900000-0000-7000-8000-000000000001",
+stdout|   "complete": true,
+stdout|   "pending": [],
+stdout|   "outcome": "complete",
+stdout|   "reason": ""
+stdout| }
+stderr| multiplet: Deleting 01900000-0000-7000-8000-000000000001 (node): node: awaiting node scoped verification
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+> DELETE /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 1
+stderr| multiplet: HTTP 403 DELETE /v1/fleets/01900000-0000-7000-8000-000000000001: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet delete 01900000-0000-7000-8000-000000000001 --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet delete --yes <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet validate fleet.yaml --local
+exit 0
+stdout| {
+stdout|   "valid": true,
+stdout|   "checked": "local",
+stdout|   "warnings": [],
+stdout|   "summary": {
+stdout|     "agents": 1,
+stdout|     "vms": 1,
+stdout|     "cpu": 1,
+stdout|     "memory_mib": 512,
+stdout|     "standard_units": 1.0
+stdout|   },
+stdout|   "asset_sha256": [],
+stdout|   "asset_count": 0,
+stdout|   "sends_bytes": false,
+stdout|   "uploads_first": [],
+stdout|   "local_seeds": []
+stdout| }
+
+=== multiplet validate bad.yaml --local
+exit 2
+stdout| {
+stdout|   "valid": false,
+stdout|   "checked": "local",
+stdout|   "errors": [
+stdout|     "spec: missing the fleet command intent (spec.command)"
+stdout|   ]
+stdout| }
+stderr| multiplet: bad.yaml is not a valid fleet file; nothing was sent
+
+=== multiplet validate missing.yaml --local
+exit 2
+stderr| multiplet: cannot read ~/missing.yaml: [Errno 2] No such file or directory: '~/missing.yaml'
+
+=== multiplet validate fleet.yaml
+> POST /v1/validate
+>   {"spec": {"apiVersion": "fleet/v1", "kind": "Fleet", "metadata": {}, "spec": {"command": "work", "agents": [{"count": 1, "vm": {"memoryMiB": 512}}], "lifetime": {"mode": "manual"}}}, "assets": {}}
+exit 0
+stdout| {
+stdout|   "valid": true,
+stdout|   "errors": [],
+stdout|   "warnings": [
+stdout|     "remote warning"
+stdout|   ]
+stdout| }
+
+=== multiplet validate fleet.yaml
+> POST /v1/validate
+>   {"spec": {"apiVersion": "fleet/v1", "kind": "Fleet", "metadata": {}, "spec": {"command": "work", "agents": [{"count": 1, "vm": {"memoryMiB": 512}}], "lifetime": {"mode": "manual"}}}, "assets": {}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/validate: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet validate fleet.yaml
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet validate fleet.yaml --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet validate <FILE>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet validate fleet.yaml
+> POST /v1/validate
+>   {"spec": {"apiVersion": "fleet/v1", "kind": "Fleet", "metadata": {}, "spec": {"command": "work", "agents": [{"count": 1, "vm": {"memoryMiB": 512}}], "lifetime": {"mode": "manual"}}}, "assets": {}}
+exit 1
+stdout| {
+stdout|   "valid": false,
+stdout|   "errors": [
+stdout|     "spec.agents: bad"
+stdout|   ]
+stdout| }
+
+=== multiplet validate fleet.yaml
+> POST /v1/validate
+>   {"spec": {"apiVersion": "fleet/v1", "kind": "Fleet", "metadata": {}, "spec": {"command": "work", "agents": [{"count": 1, "vm": {"memoryMiB": 512}}], "lifetime": {"mode": "manual"}}}, "assets": {}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/validate: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet validate fleet.yaml
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet validate fleet.yaml --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet validate <FILE>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet validate fleet.yaml --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/validate",
+stdout|   "asset_sha256": [],
+stdout|   "asset_count": 0,
+stdout|   "sends_bytes": false,
+stdout|   "uploads_first": [],
+stdout|   "local_seeds": []
+stdout| }
+
+=== multiplet validate fleet.yaml --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/validate",
+stdout|   "asset_sha256": [],
+stdout|   "asset_count": 0,
+stdout|   "sends_bytes": false,
+stdout|   "uploads_first": [],
+stdout|   "local_seeds": []
+stdout| }
+
+=== multiplet validate fleet.yaml --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/validate",
+stdout|   "asset_sha256": [],
+stdout|   "asset_count": 0,
+stdout|   "sends_bytes": false,
+stdout|   "uploads_first": [],
+stdout|   "local_seeds": []
+stdout| }
+
+=== multiplet validate fleet.yaml --dry-run --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet validate --dry-run <FILE>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet run fleet.yaml --request-id req --yes
+> POST /v1/fleets
+>   {"request_id": "req", "display_name": "test", "spec": {"apiVersion": "fleet/v1", "kind": "Fleet", "metadata": {}, "spec": {"command": "work", "agents": [{"count": 1, "vm": {"memoryMiB": 512}}], "lifetime": {"mode": "manual"}}}, "assets": {}}
+exit 0
+stdout| {
+stdout|   "fleet_id": "01900000-0000-7000-8000-000000000001",
+stdout|   "phase": "queued"
+stdout| }
+
+=== multiplet run fleet.yaml --request-id req --yes
+> POST /v1/fleets
+>   {"request_id": "req", "display_name": "test", "spec": {"apiVersion": "fleet/v1", "kind": "Fleet", "metadata": {}, "spec": {"command": "work", "agents": [{"count": 1, "vm": {"memoryMiB": 512}}], "lifetime": {"mode": "manual"}}}, "assets": {}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet run fleet.yaml --request-id req --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet run fleet.yaml --request-id req --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet run --request-id <REQUEST_ID> --yes <FILE>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet run fleet.yaml --name other --priority 3 --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/fleets",
+stdout|   "display_name": "other",
+stdout|   "request_id": "req",
+stdout|   "asset_sha256": [],
+stdout|   "asset_count": 0,
+stdout|   "sends_bytes": false,
+stdout|   "uploads_first": [],
+stdout|   "local_seeds": []
+stdout| }
+
+=== multiplet run fleet.yaml --name other --priority 3 --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/fleets",
+stdout|   "display_name": "other",
+stdout|   "request_id": "req",
+stdout|   "asset_sha256": [],
+stdout|   "asset_count": 0,
+stdout|   "sends_bytes": false,
+stdout|   "uploads_first": [],
+stdout|   "local_seeds": []
+stdout| }
+
+=== multiplet run fleet.yaml --name other --priority 3 --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/fleets",
+stdout|   "display_name": "other",
+stdout|   "request_id": "req",
+stdout|   "asset_sha256": [],
+stdout|   "asset_count": 0,
+stdout|   "sends_bytes": false,
+stdout|   "uploads_first": [],
+stdout|   "local_seeds": []
+stdout| }
+
+=== multiplet run fleet.yaml --name other --priority 3 --request-id req --dry-run --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet run --name <NAME> --priority <PRIORITY> --request-id <REQUEST_ID> --dry-run <FILE>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet run fleet.yaml
+exit 2
+stderr| multiplet: run can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet run fleet.yaml
+exit 2
+stderr| multiplet: run can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet run fleet.yaml
+exit 2
+stderr| multiplet: run can spend credits or change a fleet. Re-run with --yes (or --dry-run to see the request). validate does not spend and needs neither.
+
+=== multiplet run fleet.yaml --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet run <FILE>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet run fleet.yaml --request-id req --yes --watch --interval 0
+> POST /v1/fleets
+>   {"request_id": "req", "display_name": "test", "spec": {"apiVersion": "fleet/v1", "kind": "Fleet", "metadata": {}, "spec": {"command": "work", "agents": [{"count": 1, "vm": {"memoryMiB": 512}}], "lifetime": {"mode": "manual"}}}, "assets": {}}
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001
+exit 0
+stdout| {
+stdout|   "fleet_id": "01900000-0000-7000-8000-000000000001",
+stdout|   "phase": "queued"
+stdout| }
+stdout| hh:mm:ss stopped reason=lifetime
+
+=== multiplet run fleet.yaml --request-id req --yes --watch --interval 0
+> POST /v1/fleets
+>   {"request_id": "req", "display_name": "test", "spec": {"apiVersion": "fleet/v1", "kind": "Fleet", "metadata": {}, "spec": {"command": "work", "agents": [{"count": 1, "vm": {"memoryMiB": 512}}], "lifetime": {"mode": "manual"}}}, "assets": {}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet run fleet.yaml --request-id req --yes --watch --interval 0
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet run fleet.yaml --request-id req --yes --watch --interval 0 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet run --request-id <REQUEST_ID> --yes --watch <FILE>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet build --setup setup.sh --request-id req --yes
+> POST /v1/images/build
+>   {"request_id": "req", "base": "golden", "setup_sha256": "ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e", "assets": {"ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e": "ZWNobyBoaQo="}}
+exit 0
+stdout| {
+stdout|   "tag": "img-sha256-1",
+stdout|   "state": "building"
+stdout| }
+
+=== multiplet build --setup setup.sh --request-id req --yes
+> POST /v1/images/build
+>   {"request_id": "req", "base": "golden", "setup_sha256": "ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e", "assets": {"ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e": "ZWNobyBoaQo="}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/images/build: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet build --setup setup.sh --request-id req --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet build --setup setup.sh --request-id req --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet build --setup <SETUP> --request-id <REQUEST_ID> --yes
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet build --setup setup.sh --base slim --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/images/build",
+stdout|   "setup_sha256": "ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e",
+stdout|   "seeds": null,
+stdout|   "request_id": "req",
+stdout|   "asset_count": 1
+stdout| }
+
+=== multiplet build --setup setup.sh --base slim --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/images/build",
+stdout|   "setup_sha256": "ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e",
+stdout|   "seeds": null,
+stdout|   "request_id": "req",
+stdout|   "asset_count": 1
+stdout| }
+
+=== multiplet build --setup setup.sh --base slim --request-id req --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "POST",
+stdout|   "path": "/v1/images/build",
+stdout|   "setup_sha256": "ab08508fdf5ca4da5c4995987bc41c56c048aaa5eeb046417ae4049b7d40286e",
+stdout|   "seeds": null,
+stdout|   "request_id": "req",
+stdout|   "asset_count": 1
+stdout| }
+
+=== multiplet build --setup setup.sh --base slim --request-id req --dry-run --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet build --setup <SETUP> --base <BASE> --request-id <REQUEST_ID> --dry-run
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet build --setup missing.sh --yes
+exit 2
+stderr| multiplet: cannot read build inputs: [Errno 2] No such file or directory: 'missing.sh'
+
+=== multiplet build --setup missing.sh --yes
+exit 2
+stderr| multiplet: cannot read build inputs: [Errno 2] No such file or directory: 'missing.sh'
+
+=== multiplet build --setup missing.sh --yes
+exit 2
+stderr| multiplet: cannot read build inputs: [Errno 2] No such file or directory: 'missing.sh'
+
+=== multiplet build --setup missing.sh --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet build --setup <SETUP> --yes
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet files 01900000-0000-7000-8000-000000000001 /results here --volume output
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files?volume=output&path=%2Fresults+here
+exit 0
+stdout| {
+stdout|   "path": "/results here",
+stdout|   "items": [
+stdout|     {
+stdout|       "name": "a.txt",
+stdout|       "type": "file",
+stdout|       "size": 3
+stdout|     }
+stdout|   ],
+stdout|   "truncated": false,
+stdout|   "next_cursor": null
+stdout| }
+
+=== multiplet files 01900000-0000-7000-8000-000000000001 /results here --volume output
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files?volume=output&path=%2Fresults+here
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/files: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet files 01900000-0000-7000-8000-000000000001 /results here --volume output
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet files 01900000-0000-7000-8000-000000000001 /results here --volume output --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet files --volume <NAME> <FLEET> <PATH>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet pull 01900000-0000-7000-8000-000000000001 /a.txt -o a.txt
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files?path=%2F
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files/content?path=%2Fa.txt&offset=0&length=1048576
+exit 0
+stdout| {
+stdout|   "path": "/a.txt",
+stdout|   "bytes": 3,
+stdout|   "out": "a.txt"
+stdout| }
+
+=== multiplet pull 01900000-0000-7000-8000-000000000001 /a.txt -o a.txt
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files?path=%2F
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/files: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet pull 01900000-0000-7000-8000-000000000001 /a.txt -o a.txt
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet pull 01900000-0000-7000-8000-000000000001 /a.txt -o a.txt --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet pull --out <OUT> <FLEET> <PATH>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet pull 01900000-0000-7000-8000-000000000001 /out -o out
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files/content?path=%2Fout%2Fsub%2Fy&offset=0&length=1048576
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files/content?path=%2Fout%2Fx&offset=0&length=1048576
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files?path=%2F
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files?path=%2Fout
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files?path=%2Fout%2Fsub
+exit 0
+stdout| [
+stdout|   {
+stdout|     "path": "/out/x",
+stdout|     "bytes": 1,
+stdout|     "out": "out/x"
+stdout|   },
+stdout|   {
+stdout|     "path": "/out/sub/y",
+stdout|     "bytes": 1,
+stdout|     "out": "out/sub/y"
+stdout|   }
+stdout| ]
+
+=== multiplet pull 01900000-0000-7000-8000-000000000001 /out -o out
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files?path=%2F
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/files: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet pull 01900000-0000-7000-8000-000000000001 /out -o out
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet pull 01900000-0000-7000-8000-000000000001 /out -o out --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet pull --out <OUT> <FLEET> <PATH>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet download 01900000-0000-7000-8000-000000000001 /results/out.tar --tar -o out.tar
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/exports
+>   {"request_id": "<uuid7>", "path": "/results/out.tar"}
+> GET /blob/tar
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files?path=%2Fresults
+exit 0
+stdout| {
+stdout|   "export_id": "e1",
+stdout|   "sha256": "2ec887150dc86d90235be999ae0f172a28d8cafb522e02e3656fe258b71231b0",
+stdout|   "bytes": 9,
+stdout|   "out": "out.tar"
+stdout| }
+
+=== multiplet download 01900000-0000-7000-8000-000000000001 /results/out.tar --tar -o out.tar
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/exports
+>   {"request_id": "<uuid7>", "path": "/results/out.tar"}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets/01900000-0000-7000-8000-000000000001/exports: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet download 01900000-0000-7000-8000-000000000001 /results/out.tar --tar -o out.tar
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet download 01900000-0000-7000-8000-000000000001 /results/out.tar --tar -o out.tar --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet download --tar --out <OUT> <FLEET> <PATH>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet download 01900000-0000-7000-8000-000000000001 /results -o results
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/download?path=%2Fresults
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/exports
+>   {"request_id": "<uuid7>", "dataset": true, "path": "/results"}
+> GET /v1/datasets/results/versions/ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386
+> GET /blob/manifest
+> GET /blob/data
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/files?path=%2Fresults
+exit 0
+stdout| {
+stdout|   "name": "results",
+stdout|   "digest": "ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386",
+stdout|   "files": 1,
+stdout|   "bytes": 12,
+stdout|   "unchanged": 0,
+stdout|   "written": 1,
+stdout|   "downloaded_blobs": 1,
+stdout|   "downloaded_bytes": 12,
+stdout|   "out": "results",
+stdout|   "seconds": <s>,
+stdout|   "fleet_id": "01900000-0000-7000-8000-000000000001"
+stdout| }
+stderr| multiplet: 1 of 1 file(s) to write: 1 blob(s), 12 bytes, 8 at a time
+
+=== multiplet download 01900000-0000-7000-8000-000000000001 /results -o results
+> GET /v1/fleets/01900000-0000-7000-8000-000000000001/download?path=%2Fresults
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/fleets/01900000-0000-7000-8000-000000000001/download: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet download 01900000-0000-7000-8000-000000000001 /results -o results
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet download 01900000-0000-7000-8000-000000000001 /results -o results --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet download --out <OUT> <FLEET> <PATH>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset list
+> GET /v1/datasets
+exit 0
+stdout| {
+stdout|   "items": [
+stdout|     {
+stdout|       "name": "small"
+stdout|     }
+stdout|   ]
+stdout| }
+
+=== multiplet dataset list
+> GET /v1/datasets
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/datasets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet dataset list
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet dataset list --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet dataset list [OPTIONS]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset show two words
+> GET /v1/datasets/two%20words
+exit 0
+stdout| {
+stdout|   "name": "two words",
+stdout|   "tags": {
+stdout|     "latest": "ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386"
+stdout|   }
+stdout| }
+
+=== multiplet dataset show two words
+> GET /v1/datasets/two%20words
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/datasets/two%20words: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet dataset show two words
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet dataset show two words --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset show <NAME>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset tag small v2 ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386
+> POST /v1/datasets/small/tags
+>   {"tag": "v2", "digest": "ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386"}
+exit 0
+stdout| {
+stdout|   "tag": "v2"
+stdout| }
+
+=== multiplet dataset tag small v2 ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386
+> POST /v1/datasets/small/tags
+>   {"tag": "v2", "digest": "ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386"}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/datasets/small/tags: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet dataset tag small v2 ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet dataset tag small v2 ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset tag <NAME> <TAG> <REF>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset tag small v2 latest
+> GET /v1/datasets/small
+> POST /v1/datasets/small/tags
+>   {"tag": "v2", "digest": "ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386"}
+exit 0
+stdout| {
+stdout|   "tag": "v2"
+stdout| }
+
+=== multiplet dataset tag small v2 latest
+> GET /v1/datasets/small
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/datasets/small: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet dataset tag small v2 latest
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet dataset tag small v2 latest --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset tag <NAME> <TAG> <REF>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset tag small v2 nope
+> GET /v1/datasets/small
+exit 2
+stderr| multiplet: dataset small has no tag nope; give a tag or a 64-hex version digest
+
+=== multiplet dataset tag small v2 nope
+> GET /v1/datasets/small
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/datasets/small: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet dataset tag small v2 nope
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet dataset tag small v2 nope --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset tag <NAME> <TAG> <REF>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset rm small@v1
+exit 2
+stderr| multiplet: rm deletes the version v1 of dataset small; its files go from storage once nothing else uses them. Re-run with --yes (or --dry-run to see the request).
+
+=== multiplet dataset rm small@v1
+exit 2
+stderr| multiplet: rm deletes the version v1 of dataset small; its files go from storage once nothing else uses them. Re-run with --yes (or --dry-run to see the request).
+
+=== multiplet dataset rm small@v1
+exit 2
+stderr| multiplet: rm deletes the version v1 of dataset small; its files go from storage once nothing else uses them. Re-run with --yes (or --dry-run to see the request).
+
+=== multiplet dataset rm small@v1 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset rm <NAME[@REF]>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset rm small@v1 --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "DELETE",
+stdout|   "path": "/cp/v1/datasets/small/versions/v1",
+stdout|   "deletes": "version v1 of dataset small"
+stdout| }
+
+=== multiplet dataset rm small@v1 --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "DELETE",
+stdout|   "path": "/cp/v1/datasets/small/versions/v1",
+stdout|   "deletes": "version v1 of dataset small"
+stdout| }
+
+=== multiplet dataset rm small@v1 --dry-run
+exit 0
+stdout| {
+stdout|   "dry_run": true,
+stdout|   "method": "DELETE",
+stdout|   "path": "/cp/v1/datasets/small/versions/v1",
+stdout|   "deletes": "version v1 of dataset small"
+stdout| }
+
+=== multiplet dataset rm small@v1 --dry-run --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset rm --dry-run <NAME[@REF]>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset rm small@v2 --tag-only --yes
+> DELETE /cp/v1/datasets/small/tags/v2
+exit 0
+stdout| {
+stdout|   "deleted": true
+stdout| }
+
+=== multiplet dataset rm small@v2 --tag-only --yes
+> DELETE /cp/v1/datasets/small/tags/v2
+exit 1
+stderr| multiplet: HTTP 403 DELETE /cp/v1/datasets/small/tags/v2: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet dataset rm small@v2 --tag-only --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/cp/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet dataset rm small@v2 --tag-only --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset rm --tag-only --yes <NAME[@REF]>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset rm small --yes
+> DELETE /cp/v1/datasets/small
+exit 1
+stderr| multiplet: HTTP 409 DELETE /cp/v1/datasets/small: {"error":"dataset version is in use by a fleet"}
+
+=== multiplet dataset rm small --yes
+> DELETE /cp/v1/datasets/small
+exit 1
+stderr| multiplet: HTTP 403 DELETE /cp/v1/datasets/small: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet dataset rm small --yes
+exit 1
+stderr| multiplet: cannot reach http://stub/cp/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet dataset rm small --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset rm --yes <NAME[@REF]>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset rm Bad Name --yes
+exit 2
+stderr| multiplet: Bad Name: give NAME, NAME@TAG or NAME@<64-hex digest>
+
+=== multiplet dataset rm Bad Name --yes
+exit 2
+stderr| multiplet: Bad Name: give NAME, NAME@TAG or NAME@<64-hex digest>
+
+=== multiplet dataset rm Bad Name --yes
+exit 2
+stderr| multiplet: Bad Name: give NAME, NAME@TAG or NAME@<64-hex digest>
+
+=== multiplet dataset rm Bad Name --yes --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset rm --yes <NAME[@REF]>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset push src --name small --tag v1
+> POST /v1/datasets
+>   {"name": "small"}
+> POST /v1/datasets/small/versions
+>   {"manifest": {"format": "multiplet-dataset/v1", "files": [{"path": "a.txt", "mode": 420, "size": 6, "sha256": "b6a98d9ce9a2d9149288fa3df42d377c3e42737afdcdaf714e33c0a100b51060", "data": [[0, 0, 6]]}, {"path": "sub/b.txt", "mode": 420, "size": 5, "sha256": "f2c82decdd7181cf98945929a62598db7e6b477e11f6e0eb0ae97020eff151ad", "data": [[0, 6, 5]]}], "blobs": [{"sha256": "e49c81e2d2f84e259d40e2fb8192f3bcd198b355184845d76d8f58807d0d78ee", "size": 11}]}}
+> POST /v1/uploads
+>   {"sha256": "e49c81e2d2f84e259d40e2fb8192f3bcd198b355184845d76d8f58807d0d78ee", "size": 11}
+> PUT /put/1
+>   alpha
+beta
+
+> POST /v1/uploads/u1/complete
+>   {}
+> POST /v1/datasets/small/versions/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/complete
+>   {"tag": "v1"}
+exit 0
+stdout| {
+stdout|   "name": "small",
+stdout|   "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+stdout|   "state": "ready",
+stdout|   "tags": {
+stdout|     "v1": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+stdout|   },
+stdout|   "files": 2,
+stdout|   "bytes": 11,
+stdout|   "blobs": 1,
+stdout|   "uploaded_blobs": 1,
+stdout|   "uploaded_bytes": 11,
+stdout|   "seconds": <s>,
+stdout|   "use": "seed: {dataset: small@v1}"
+stdout| }
+stderr| multiplet: hashing 2 file(s) (11 bytes); 0 unchanged
+stderr| multiplet: 2 file(s), 11 bytes in 1 blob(s)
+stderr| multiplet: version dddddddddddd: 1 of 1 blob(s) to upload
+stderr| multiplet: uploading 1 part(s), 11 bytes, 8 at a time
+stderr| multiplet:   1/1 parts
+
+=== multiplet dataset push src --name small --tag v1
+> POST /v1/datasets
+>   {"name": "small"}
+exit 1
+stderr| multiplet: hashing 2 file(s) (11 bytes); 0 unchanged
+stderr| multiplet: 2 file(s), 11 bytes in 1 blob(s)
+stderr| multiplet: HTTP 403 POST /v1/datasets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet dataset push src --name small --tag v1
+exit 1
+stderr| multiplet: hashing 2 file(s) (11 bytes); 0 unchanged
+stderr| multiplet: 2 file(s), 11 bytes in 1 blob(s)
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet dataset push src --name small --tag v1 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset push --name <NAME> --tag <TAG> <DIRECTORY>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset pull results@v1 out
+> GET /v1/datasets/results/versions/v1
+> GET /blob/manifest
+> GET /blob/data
+exit 0
+stdout| {
+stdout|   "name": "results",
+stdout|   "digest": "ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386",
+stdout|   "files": 1,
+stdout|   "bytes": 12,
+stdout|   "unchanged": 0,
+stdout|   "written": 1,
+stdout|   "downloaded_blobs": 1,
+stdout|   "downloaded_bytes": 12,
+stdout|   "out": "out",
+stdout|   "seconds": <s>
+stdout| }
+stderr| multiplet: 1 of 1 file(s) to write: 1 blob(s), 12 bytes, 8 at a time
+
+=== multiplet dataset pull results@v1 out
+> GET /v1/datasets/results/versions/v1
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/datasets/results/versions/v1: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet dataset pull results@v1 out
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet dataset pull results@v1 out --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset pull <NAME[@REF]> <DIRECTORY>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset pull Bad@ out
+exit 2
+stderr| multiplet: Bad@: give NAME, NAME@TAG or NAME@<64-hex digest>
+
+=== multiplet dataset from-fleet 01900000-0000-7000-8000-000000000001 --path results/ --name results --tag v1
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/exports
+>   {"request_id": "<uuid7>", "dataset": "results", "path": "/results", "tag": "v1"}
+exit 0
+stdout| {
+stdout|   "dataset": "results",
+stdout|   "digest": "ca01423beb36c26b22e148262a5636ee5a5654cda43cc43cd37542d203f4f386",
+stdout|   "files": 1,
+stdout|   "bytes": 12,
+stdout|   "fleet_id": "01900000-0000-7000-8000-000000000001"
+stdout| }
+
+=== multiplet dataset from-fleet 01900000-0000-7000-8000-000000000001 --path results/ --name results --tag v1
+> POST /v1/fleets/01900000-0000-7000-8000-000000000001/exports
+>   {"request_id": "<uuid7>", "dataset": "results", "path": "/results", "tag": "v1"}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/fleets/01900000-0000-7000-8000-000000000001/exports: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet dataset from-fleet 01900000-0000-7000-8000-000000000001 --path results/ --name results --tag v1
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet dataset from-fleet 01900000-0000-7000-8000-000000000001 --path results/ --name results --tag v1 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset from-fleet --path <PATH> --name <NAME> --tag <TAG> <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet dataset from-fleet 01900000-0000-7000-8000-000000000001 --run 2 --path x
+exit 2
+stderr| multiplet: give --path/--volume or --run N, not both
+
+=== multiplet dataset from-fleet 01900000-0000-7000-8000-000000000001 --run 2 --path x
+exit 2
+stderr| multiplet: give --path/--volume or --run N, not both
+
+=== multiplet dataset from-fleet 01900000-0000-7000-8000-000000000001 --run 2 --path x
+exit 2
+stderr| multiplet: give --path/--volume or --run N, not both
+
+=== multiplet dataset from-fleet 01900000-0000-7000-8000-000000000001 --run 2 --path x --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet dataset from-fleet --run <N> --path <PATH> <FLEET>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet model list
+> GET /v1/models
+exit 0
+stdout| {
+stdout|   "items": [
+stdout|     {
+stdout|       "name": "custom"
+stdout|     }
+stdout|   ]
+stdout| }
+
+=== multiplet model list
+> GET /v1/models
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/models: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet model list
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet model list --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet model list [OPTIONS]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet model set custom --url https://models.example.com/v1 --model example --key openai --context 8192 --template messages --tokenizer custom.json --sampling temperature=0.6
+> POST /v1/models/custom
+>   {"url": "https://models.example.com/v1", "model": "example", "context": 8192, "template": "messages", "tokenizer": "custom.json", "key": {"secret": "openai"}, "sampling": {"temperature": 0.6}}
+exit 0
+stdout| {
+stdout|   "name": "custom",
+stdout|   "warnings": [
+stdout|     "slow endpoint"
+stdout|   ]
+stdout| }
+stderr| multiplet: warning: slow endpoint
+
+=== multiplet model set custom --url https://models.example.com/v1 --model example --key openai --context 8192 --template messages --tokenizer custom.json --sampling temperature=0.6
+> POST /v1/models/custom
+>   {"url": "https://models.example.com/v1", "model": "example", "context": 8192, "template": "messages", "tokenizer": "custom.json", "key": {"secret": "openai"}, "sampling": {"temperature": 0.6}}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/models/custom: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet model set custom --url https://models.example.com/v1 --model example --key openai --context 8192 --template messages --tokenizer custom.json --sampling temperature=0.6
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet model set custom --url https://models.example.com/v1 --model example --key openai --context 8192 --template messages --tokenizer custom.json --sampling temperature=0.6 --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: a similar argument exists: '--provider-option'
+stderr| 
+stderr| Usage: multiplet model set --model <MODEL> --url <URL> --key <SECRET> --context <CONTEXT> --template <TEMPLATE> --tokenizer <TOKENIZER> --sampling <NAME=VALUE> --provider-option <NAME=VALUE> <NAME>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet model set custom --url https://m --model m --sampling temperature
+exit 2
+stderr| multiplet: --sampling takes NAME=VALUE with a JSON value, e.g. temperature=0.6
+
+=== multiplet model set custom --url https://m --model m --sampling temperature
+exit 2
+stderr| multiplet: --sampling takes NAME=VALUE with a JSON value, e.g. temperature=0.6
+
+=== multiplet model set custom --url https://m --model m --sampling temperature
+exit 2
+stderr| multiplet: --sampling takes NAME=VALUE with a JSON value, e.g. temperature=0.6
+
+=== multiplet model set custom --url https://m --model m --sampling temperature --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: a similar argument exists: '--provider-option'
+stderr| 
+stderr| Usage: multiplet model set --model <MODEL> --url <URL> --sampling <NAME=VALUE> --provider-option <NAME=VALUE> <NAME>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet model rm custom
+> DELETE /v1/models/custom
+exit 0
+stdout| {
+stdout|   "deleted": true
+stdout| }
+
+=== multiplet model rm custom
+> DELETE /v1/models/custom
+exit 1
+stderr| multiplet: HTTP 403 DELETE /v1/models/custom: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet model rm custom
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet model rm custom --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet model rm <NAME>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet secret list
+> GET /v1/secrets
+exit 0
+stdout| {
+stdout|   "items": [
+stdout|     {
+stdout|       "name": "openai"
+stdout|     }
+stdout|   ]
+stdout| }
+
+=== multiplet secret list
+> GET /v1/secrets
+exit 1
+stderr| multiplet: HTTP 403 GET /v1/secrets: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet secret list
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet secret list --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr| Usage: multiplet secret list [OPTIONS]
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet secret set openai
+> POST /v1/secrets/openai
+>   {"value": "sk-test-value"}
+exit 0
+stdout| {
+stdout|   "name": "openai"
+stdout| }
+
+=== multiplet secret set openai
+> POST /v1/secrets/openai
+>   {"value": "sk-test-value"}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/secrets/openai: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet secret set openai
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet secret set openai --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet secret set <NAME>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet secret set openai --from-file key.txt
+> POST /v1/secrets/openai
+>   {"value": "sk-from-file"}
+exit 0
+stdout| {
+stdout|   "name": "openai"
+stdout| }
+
+=== multiplet secret set openai --from-file key.txt
+> POST /v1/secrets/openai
+>   {"value": "sk-from-file"}
+exit 1
+stderr| multiplet: HTTP 403 POST /v1/secrets/openai: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet secret set openai --from-file key.txt
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet secret set openai --from-file key.txt --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet secret set --from-file <PATH> <NAME>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet secret set openai
+exit 2
+stderr| multiplet: the secret's value is empty
+
+=== multiplet secret set openai
+exit 2
+stderr| multiplet: the secret's value is empty
+
+=== multiplet secret set openai
+exit 2
+stderr| multiplet: the secret's value is empty
+
+=== multiplet secret set openai --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet secret set <NAME>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet secret rm openai
+> DELETE /v1/secrets/openai
+exit 0
+stdout| {
+stdout|   "deleted": true
+stdout| }
+
+=== multiplet secret rm openai
+> DELETE /v1/secrets/openai
+exit 1
+stderr| multiplet: HTTP 403 DELETE /v1/secrets/openai: {"error":"forbidden: mpt_[redacted] lacks scope"}
+
+=== multiplet secret rm openai
+exit 1
+stderr| multiplet: cannot reach http://stub/v1: error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)
+
+=== multiplet secret rm openai --no-such-option
+exit 2
+stderr| error: unexpected argument '--no-such-option' found
+stderr| 
+stderr|   tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+stderr| 
+stderr| Usage: multiplet secret rm <NAME>
+stderr| 
+stderr| For more information, try '--help'.
+
+=== multiplet node --help
+exit 0
+stdout| usage: multiplet-node --state DIR ACTION [PAYLOAD-JSON]   (FLEET_STATE names DIR too)
+stdout|        multiplet-node --state DIR init --platform FILE [--if-needed]
+stdout|        multiplet-node --state DIR join CONTROL_URL TOKEN [--key FILE] | unlink
+stdout| usage: multiplet config list [PREFIX] | get KEY | set KEY VALUE [--dry-run] [--reason TEXT] | history [KEY] | rollback VERSION [--dry-run] | import [--if-needed]
+
+=== multiplet config --help
+exit 0
+stdout| usage: multiplet-node --state DIR ACTION [PAYLOAD-JSON]   (FLEET_STATE names DIR too)
+stdout|        multiplet-node --state DIR init --platform FILE [--if-needed]
+stdout|        multiplet-node --state DIR join CONTROL_URL TOKEN [--key FILE] | unlink
+stdout| usage: multiplet config list [PREFIX] | get KEY | set KEY VALUE [--dry-run] [--reason TEXT] | history [KEY] | rollback VERSION [--dry-run] | import [--if-needed]
+
+=== multiplet archive ls no-such-run --json
+exit 1
+stderr| multiplet archive: no-such-run: no version here (no manifest.json)
+

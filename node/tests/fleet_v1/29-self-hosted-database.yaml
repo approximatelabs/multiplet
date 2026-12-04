@@ -1,0 +1,29 @@
+# Fleet file scenario 29 a fleet that self-hosts a small database on one VM.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: with-postgres
+spec:
+  command: >-
+    Load /shared/raw into the Postgres database (host db, port 5432, user
+    agent) and build the analysis queries in /shared/queries/.
+  images:
+    postgres: {setup: ./install-postgres.sh, sizeMiB: 32768}
+  vms:
+    - name: db
+      image: postgres
+      vcpu: 4
+      memoryMiB: 8192
+      startup: ./start-postgres.sh
+  agents:
+    - name: analyst
+      count: 24
+  storage:
+    shared: {seed: ./raw}
+  network:
+    default: {peers: none}
+    groups:
+      db:
+        expose:
+          - {port: 5432, to: [analyst]}
+  lifetime: {seconds: 14400}

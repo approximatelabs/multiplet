@@ -1,0 +1,35 @@
+[package]
+name = "multiplet-controller"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "controller"
+
+[dependencies]
+multiplet-spec = { path = "../spec" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "arbitrary_precision", "preserve_order", "float_roundtrip"] }
+kernel = { package = "multiplet-kernel", path = "../kernel" }
+libc = "0.2"
+driver = { package = "multiplet-driver", path = "../driver" }
+hostbase = { package = "multiplet-hostbase", path = "../hostbase" }
+nodecore = { package = "multiplet-nodecore", path = "../nodecore" }
+store = { package = "multiplet-store", path = "../store" }
+indexmap = { version = "2", features = ["serde"] }
+num-bigint = "0.4"
+sha2 = "0.10"
+multiplet-config = { path = "../config" }
+multiplet-meter = { path = "../meter" }
+harness = { package = "multiplet-harness", path = "../harness" }
+resources = { package = "multiplet-resources", path = "../resources" }
+
+[dev-dependencies]
+multiplet-disk = { path = "../disk" }
+store = { package = "multiplet-store", path = "../store", features = ["testing"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+regex = "1"
+tempfile = "3"

@@ -1,0 +1,23 @@
+[package]
+name = "multiplet-meter"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+repository.workspace = true
+description = "L2 effects log, usage fold, accounting, and execution guard"
+publish = false
+
+[dependencies]
+indexmap = "2"
+num-integer = "0.1"
+num-bigint = "0.4"
+num-traits = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+libc = "0.2"
+multiplet-config = { path = "../config" }
+multiplet-kernel = { path = "../kernel" }
+
+[dev-dependencies]
+sha2 = "0.10"
+tempfile = "3"

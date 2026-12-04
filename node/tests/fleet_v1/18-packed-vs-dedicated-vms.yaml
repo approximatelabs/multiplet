@@ -1,0 +1,27 @@
+# Fleet file scenario 18 many agents per VM vs one per VM vs none, in one fleet.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: packing
+spec:
+  command: Get the test suite in /shared/repo green and keep it green.
+  vms:
+    - name: big
+      count: 4
+      vcpu: 8
+      memoryMiB: 16384
+  agents:
+    - name: tester
+      count: 32
+      vm: {group: big, agentsPerVm: 8}
+    - name: linter
+      count: 16
+      vm: {memoryMiB: 4096, agentsPerVm: 4}
+    - name: builder
+      count: 4
+      vm: {vcpu: 4, memoryMiB: 8192}
+    - name: lead
+      vm: none
+  storage:
+    shared: {seed: ./repo}
+  lifetime: {seconds: 10800}

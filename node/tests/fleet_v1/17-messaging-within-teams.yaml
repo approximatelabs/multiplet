@@ -1,0 +1,25 @@
+# Fleet file scenario 17 messaging only within groups of 8 (direct messages and channels).
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: groups-of-eight
+spec:
+  command: Each team designs its own approach to /shared/challenge.md; no sharing between teams.
+  agents:
+    - {name: team-a, count: 8, vm: &worker {cpuQuota: 0.5, memoryMiB: 2048}}
+    - {name: team-b, count: 8, vm: *worker}
+    - {name: team-c, count: 8, vm: *worker}
+    - {name: team-d, count: 8, vm: *worker}
+  storage:
+    shared: {seed: ./challenge, access: {read: all}}
+    team: {scope: group}
+  permissions:
+    default: {message: group}
+  apps:
+    channels:
+      config:
+        fullFleetChannel: false
+        allow: [list]
+        channels:
+          - {name: team, per: group}
+  lifetime: {seconds: 7200}

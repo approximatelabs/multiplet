@@ -1,0 +1,22 @@
+# Fleet file scenario 04 1024 agents in a channel grid, no full-fleet channel.
+apiVersion: fleet/v1
+kind: Fleet
+metadata:
+  name: grid-1024
+spec:
+  command: >-
+    Together, find as many distinct solutions to the puzzle in /shared/puzzle.md
+    as you can. Record each in /shared/solutions/ and announce it on your
+    channels so nobody repeats it.
+  agents:
+    - name: agent
+      count: 1024
+      vm: {cpuQuota: 0.25, memoryMiB: 1024}
+  apps:
+    channels:
+      config:
+        fullFleetChannel: false
+        allow: [list]
+        channels:
+          - {name: mesh, grid: 32}
+  lifetime: {seconds: 7200}
