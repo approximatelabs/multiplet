@@ -359,7 +359,7 @@ impl HostSleep {
                 return Ok(false);
             };
 
-            let image_path = resolve_image_path(&held, spec, entry, platform)?;
+            let image_path = resolve_image_path(work, &held, spec, entry, platform)?;
             let vm_spec = placed_vm_spec(platform, uid, entry, &snap);
             let address = snap.address.clone();
             let permission = held
@@ -679,7 +679,7 @@ fn canonical_regular_file_in_dir(candidate: &Path, dir: &Path) -> Option<PathBuf
         .then_some(file_canon)
 }
 
-fn allowed_lower_image(candidate: &Path, platform: &Platform) -> Option<PathBuf> {
+fn allowed_lower_image(work: &Path, candidate: &Path, platform: &Platform) -> Option<PathBuf> {
     let meta = fs::symlink_metadata(candidate).ok()?;
     if !meta.file_type().is_file() {
         return None;
@@ -702,10 +702,29 @@ fn allowed_lower_image(candidate: &Path, platform: &Platform) -> Option<PathBuf>
             return Some(confined);
         }
     }
+    // Per-fleet prepared image under `<work>/images/<name>/prepared.ext4` (regular file, no symlinks).
+    let work_images = work.join("images");
+    if candidate.file_name().and_then(|n| n.to_str()) == Some("prepared.ext4")
+        && fs::symlink_metadata(&work_images).is_ok_and(|m| m.file_type().is_dir())
+    {
+        if let Some(img_dir) = candidate.parent() {
+            if let Some(img_name) = img_dir.file_name().and_then(|n| n.to_str()) {
+                if is_safe_image_tag(img_name)
+                    && fs::symlink_metadata(img_dir).is_ok_and(|m| m.file_type().is_dir())
+                {
+                    if let Ok(work_images_canon) = fs::canonicalize(&work_images) {
+                        if canon == work_images_canon.join(img_name).join("prepared.ext4") {
+                            return Some(canon);
+                        }
+                    }
+                }
+            }
+        }
+    }
     None
 }
 
-fn resolve_image_path(held: &record::Vm, spec: &FleetSpecBody, entry: &SpecVmEntry, platform: &Platform) -> Result<PathBuf> {
+fn resolve_image_path(work: &Path, held: &record::Vm, spec: &FleetSpecBody, entry: &SpecVmEntry, platform: &Platform) -> Result<PathBuf> {
     if let Some(lower) = held
         .disk_preparation
         .as_ref()
@@ -715,7 +734,7 @@ fn resolve_image_path(held: &record::Vm, spec: &FleetSpecBody, entry: &SpecVmEnt
         let p = Path::new(lower);
         match fs::symlink_metadata(p) {
             Ok(_) => {
-                if let Some(confined) = allowed_lower_image(p, platform) {
+                if let Some(confined) = allowed_lower_image(work, p, platform) {
                     return Ok(confined);
                 }
                 return Err(Error::control(format!(
@@ -1286,28 +1305,48 @@ mod tests {
             vm
         };
 
+        let work = dir.path().join("work");
+        let work_prepared_dir = work.join("images/golden");
+        fs::create_dir_all(&work_prepared_dir).unwrap();
+        let work_prepared = work_prepared_dir.join("prepared.ext4");
+        fs::write(&work_prepared, b"prepared").unwrap();
+        let work_symlink_dir = work.join("images/evil");
+        fs::create_dir_all(&work_symlink_dir).unwrap();
+        let work_symlink = work_symlink_dir.join("prepared.ext4");
+        symlink(&outside, &work_symlink).unwrap();
+
         // Arbitrary outside lower path -> rejected.
-        let err = resolve_image_path(&vm_with_lower(&outside), &spec, entry, &platform).unwrap_err();
+        let err = resolve_image_path(&work, &vm_with_lower(&outside), &spec, entry, &platform).unwrap_err();
         assert!(err.to_string().contains("untrusted lower"), "{err}");
 
         // Symlink inside <hostRoot>/images/ -> rejected.
-        let err = resolve_image_path(&vm_with_lower(&sym_in_images), &spec, entry, &platform).unwrap_err();
+        let err = resolve_image_path(&work, &vm_with_lower(&sym_in_images), &spec, entry, &platform).unwrap_err();
+        assert!(err.to_string().contains("untrusted lower"), "{err}");
+
+        // Symlink at <work>/images/evil/prepared.ext4 -> rejected.
+        let err = resolve_image_path(&work, &vm_with_lower(&work_symlink), &spec, entry, &platform).unwrap_err();
         assert!(err.to_string().contains("untrusted lower"), "{err}");
 
         // Nested subdirectory inside <hostRoot>/images/ -> rejected.
-        let err = resolve_image_path(&vm_with_lower(&nested_img), &spec, entry, &platform).unwrap_err();
+        let err = resolve_image_path(&work, &vm_with_lower(&nested_img), &spec, entry, &platform).unwrap_err();
         assert!(err.to_string().contains("untrusted lower"), "{err}");
 
         // Canonical goldenImage -> accepted.
         assert_eq!(
-            resolve_image_path(&vm_with_lower(&golden), &spec, entry, &platform).unwrap(),
+            resolve_image_path(&work, &vm_with_lower(&golden), &spec, entry, &platform).unwrap(),
             fs::canonicalize(&golden).unwrap()
         );
 
         // Direct regular child of <hostRoot>/images/ -> accepted.
         assert_eq!(
-            resolve_image_path(&vm_with_lower(&allowed_img), &spec, entry, &platform).unwrap(),
+            resolve_image_path(&work, &vm_with_lower(&allowed_img), &spec, entry, &platform).unwrap(),
             fs::canonicalize(&allowed_img).unwrap()
+        );
+
+        // Regular per-fleet prepared image at <work>/images/<name>/prepared.ext4 -> accepted.
+        assert_eq!(
+            resolve_image_path(&work, &vm_with_lower(&work_prepared), &spec, entry, &platform).unwrap(),
+            fs::canonicalize(&work_prepared).unwrap()
         );
 
         // Invalid prebuilt tags rejected.
@@ -1318,7 +1357,7 @@ mod tests {
                 "vms": [{"id": "w1", "memoryMiB": 512, "image": "custom"}]
             }))
             .unwrap();
-            let err = resolve_image_path(&record::Vm::default(), &bad_spec, &bad_spec.vms[0], &platform)
+            let err = resolve_image_path(&work, &record::Vm::default(), &bad_spec, &bad_spec.vms[0], &platform)
                 .unwrap_err();
             assert!(err.to_string().contains("invalid prebuilt image tag"), "{bad_tag:?}: {err}");
         }
@@ -1329,7 +1368,7 @@ mod tests {
             "vms": [{"id": "w1", "memoryMiB": 512, "image": "custom"}]
         }))
         .unwrap();
-        let err = resolve_image_path(&record::Vm::default(), &sym_spec, &sym_spec.vms[0], &platform)
+        let err = resolve_image_path(&work, &record::Vm::default(), &sym_spec, &sym_spec.vms[0], &platform)
             .unwrap_err();
         assert!(err.to_string().contains("not a regular file"), "{err}");
 
@@ -1340,7 +1379,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            resolve_image_path(&record::Vm::default(), &ok_spec, &ok_spec.vms[0], &platform).unwrap(),
+            resolve_image_path(&work, &record::Vm::default(), &ok_spec, &ok_spec.vms[0], &platform).unwrap(),
             fs::canonicalize(&allowed_img).unwrap()
         );
     }

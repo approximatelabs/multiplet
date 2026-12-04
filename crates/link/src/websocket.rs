@@ -162,6 +162,22 @@ impl WebSocket {
         if self.closed() {
             return Err(closed("connection closed"));
         }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let mut msg = message;
+            loop {
+                match self.outgoing.try_send(msg) {
+                    Ok(()) => return Ok(()),
+                    Err(mpsc::error::TrySendError::Closed(_)) => return Err(closed("connection closed")),
+                    Err(mpsc::error::TrySendError::Full(m)) => {
+                        if self.closed() {
+                            return Err(closed("connection closed"));
+                        }
+                        msg = m;
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+        }
         self.outgoing.blocking_send(message).map_err(|_| closed("connection closed"))
     }
 
@@ -490,5 +506,22 @@ mod tests {
         refusing.join().unwrap();
         assert_eq!((refused.kind, refused.to_string()), (Kind::Unavailable, "the control plane refused the node link: HTTP 403 Forbidden".to_owned()));
         assert_eq!(connect("http://127.0.0.1:1/", 1024, 5.0, &vec![]).err().unwrap().kind, Kind::Invalid);
+    }
+
+    #[test]
+    fn send_from_within_tokio_runtime_does_not_panic() {
+        let (url, peer) = peer(|mut ws| {
+            if let Ok(tungstenite::Message::Text(text)) = ws.read() {
+                ws.send(tungstenite::Message::text(format!("echo:{text}"))).unwrap();
+            }
+        });
+        let ws = connect(&url, 1024, 5.0, &vec![]).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            ws.send(&Message::Text("from-tokio".into())).unwrap();
+        });
+        assert_eq!(ws.receive().unwrap(), Message::Text("echo:from-tokio".into()));
+        ws.close();
+        peer.join().unwrap();
     }
 }
