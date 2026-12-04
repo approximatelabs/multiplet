@@ -63,6 +63,30 @@ pub fn disown(db: &Database, owner: &str) -> Result<()> {
     write(db, "UPDATE control_outbox SET body=json_set(body,'$.owner',NULL) WHERE json_extract(body,'$.owner')=?", [owner]).map(drop)
 }
 
+/// A snapshot of a stopped fleet whose stop time is not published yet (`o`, `f`).
+const UNPUBLISHED_STOP: &str = "o.scope=f.name AND json_extract(o.body,'$.requested')='stopped' \
+     AND json_type(o.body,'$.stopped_at') IS NULL AND json_extract(f.intent,'$.stopped_at') IS NOT NULL";
+
+/// Whether the derived intent caches are empty while the intent log is non-empty, or a
+/// stopped fleet's outbox snapshot lacks its stop time. Single read-only check on open.
+pub fn needs_reconcile(db: &Database) -> Result<bool> {
+    let sql = format!(
+        "SELECT 1 WHERE (NOT EXISTS (SELECT 1 FROM intent_heads) AND NOT EXISTS (SELECT 1 FROM fleets WHERE intent IS NOT NULL) AND EXISTS (SELECT 1 FROM intents)) \
+         OR EXISTS (SELECT 1 FROM control_outbox AS o JOIN fleets AS f ON o.scope=f.name WHERE {UNPUBLISHED_STOP})"
+    );
+    Ok(row(db, &sql, [], |_| Ok(()))?.is_some())
+}
+
+/// Stage again, at a new sequence, each stopped fleet's snapshot that lacks its stop time.
+pub fn republish_stops(db: &Database) -> Result<()> {
+    let sql = format!(
+        "UPDATE control_outbox AS o SET sequence=o.sequence+1, \
+         body=json_set(o.body, '$.sequence', o.sequence+1, '$.stopped_at', f.intent -> '$.stopped_at') \
+         FROM fleets AS f WHERE {UNPUBLISHED_STOP}"
+    );
+    write(db, &sql, []).map(drop)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

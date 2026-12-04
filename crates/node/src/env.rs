@@ -40,6 +40,18 @@ impl NodeEnv {
         // Store::open: a database that cannot be read fails there, before the writer lock
         // leaves a file beside it (SR-09: a corrupt state creates nothing).
         let store = nodecore::storage::Store::open(state.into()).map_err(controller::Error::from)?;
+        if store.root.join("control.sqlite").exists()
+            && store.connect(|db| Ok(::store::outbox::needs_reconcile(db)?)).unwrap_or(true)
+        {
+            store
+                .locked(|| {
+                    store.connect(|db| {
+                        controller::orchestration::intents::rebuild_heads(db)?;
+                        Ok(::store::outbox::republish_stops(db)?)
+                    })
+                })
+                .map_err(controller::Error::from)?;
+        }
         let backend = store.setting("backend", Default::default()).map_err(controller::Error::from)?;
         let backend_kind = backend.get("kind").and_then(|v| v.as_str()).map(str::to_owned);
         let platform_path = backend.get("platform").and_then(|v| v.as_str()).filter(|p| !p.is_empty()).map(str::to_owned);

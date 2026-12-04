@@ -52,7 +52,11 @@ fn wrapper(root: &Path, control: &Path) -> String {
     let body = &install[start..];
     let body = &body[body.find('\n').unwrap() + 1..];
     let body = &body[..body.find("\nEOF\n").unwrap() + 1];
-    body.replace("$CONTROL_ROOT", &control.display().to_string())
+    let sh_quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+    body.replace("$Q_CONTROL_ROOT", &sh_quote(control))
+        .replace("$Q_NODE_BIN", &sh_quote(&root.join("app/bin/multiplet-node")))
+        .replace("$Q_CLI_BIN", &sh_quote(&root.join("app/bin/multiplet")))
+        .replace("$CONTROL_ROOT", &control.display().to_string())
         .replace("$ROOT", &root.display().to_string())
         .replace("\\$", "$")
 }

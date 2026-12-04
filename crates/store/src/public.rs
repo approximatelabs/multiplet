@@ -39,6 +39,21 @@ CREATE INDEX IF NOT EXISTS seeds_by_name ON seeds(name, digest, fleet_id);
 CREATE INDEX IF NOT EXISTS exports_by_fleet ON exports(fleet_id, created_at);
 ";
 
+pub(crate) const TABLES: [&str; 12] = [
+    "public_fleets",
+    "deleted",
+    "models",
+    "secrets",
+    "datasets",
+    "versions",
+    "tags",
+    "uploads",
+    "seeds",
+    "reserved",
+    "copies",
+    "exports",
+];
+
 pub struct Fleet {
     pub fleet_id: String,
     pub display_name: String,

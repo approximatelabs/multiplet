@@ -295,9 +295,9 @@ fn installer_uses_mktemp_logs_shell_quoted_launcher_and_https_fetch() {
     assert!(!INSTALL.contains("/tmp/multiplet-node-install.log"));
     assert!(INSTALL.contains("mktemp /tmp/multiplet-golden.XXXXXX.log"));
     assert!(INSTALL.contains("mktemp /tmp/multiplet-node-install.XXXXXX.log"));
-    assert!(INSTALL.contains("printf '%q' \"$CONTROL_ROOT\""));
-    assert!(INSTALL.contains("printf '%q' \"$ROOT/app/bin/multiplet-node\""));
-    assert!(INSTALL.contains("printf '%q' \"$ROOT/app/bin/multiplet\""));
+    assert!(INSTALL.contains("sh_quote \"$CONTROL_ROOT\""));
+    assert!(INSTALL.contains("sh_quote \"$ROOT/app/bin/multiplet-node\""));
+    assert!(INSTALL.contains("sh_quote \"$ROOT/app/bin/multiplet\""));
 
     let fetch = include_str!("../../../images/fetch.sh");
     for line in fetch.lines().filter(|l| l.trim_start().starts_with("curl ")) {

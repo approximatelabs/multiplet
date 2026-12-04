@@ -503,6 +503,18 @@ pub fn project_triggers(db: &Database) -> Result<()> {
     }
     Ok(())
 }
+/// Replace journaling triggers that differ from this release's definitions. Idempotent.
+fn replace_journal_triggers(db: &Database) -> Result<bool> {
+    let mut replaced = false;
+    for (name, sql) in journal_triggers(db)? {
+        if db.first("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", &[text(&name)])? != Some(text(&sql)) {
+            db.execute(&format!("DROP TRIGGER IF EXISTS {name}"), &[])?;
+            db.execute(&sql, &[])?;
+            replaced = true;
+        }
+    }
+    Ok(replaced)
+}
 pub fn text(s: &str) -> Value {
     Value::Text(s.to_owned())
 }
@@ -542,6 +554,44 @@ fn current_schema(db: &Database) -> Result<bool> {
         return Err(Error::new("Runtime", "database does not match the current schema"));
     }
     Ok(false)
+}
+/// True when `db` lacks non-index schema objects (tables, views, triggers) expected by this
+/// release or has stale trigger definitions. Read-only, O(1) against `sqlite_master`.
+fn stale_objects(db: &Database) -> Result<bool> {
+    let named = |kind: &str, name: &str| -> Result<bool> {
+        Ok(db.first("SELECT 1 FROM sqlite_master WHERE type=? AND name=?", &[text(kind), text(name)])?.is_some())
+    };
+    if !named("table", "provider_answers")?
+        || !named("table", "provider_affected")?
+        || !named("trigger", "provider_cleared")?
+        || !named("table", "retired_records")?
+        || !named("view", "fleet_documents")?
+    {
+        return Ok(true);
+    }
+    for table in crate::public::TABLES {
+        if !named("table", table)? {
+            return Ok(true);
+        }
+    }
+    for (name, sql) in journal_triggers(db)? {
+        if db.first("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", &[text(&name)])? != Some(text(&sql)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+/// Idempotently add missing non-index schema objects and update changed journaling triggers
+/// under the writer lock. Never builds indexes on filled tables.
+fn bring_objects(db: &Database) -> Result<()> {
+    db.executescript(PROVIDER_ANSWERS)?;
+    db.executescript(crate::public::SCHEMA)?;
+    if db.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retired_records'", &[])?.is_none() {
+        db.executescript(RETIRED)?;
+    }
+    crate::indexes::documents(db)?;
+    replace_journal_triggers(db)?;
+    Ok(())
 }
 /// The `CREATE INDEX` statement of the lookup index `name`.
 fn index_statement(name: &str) -> Option<String> {
@@ -611,9 +661,18 @@ impl Store {
     fn upkeep(&self) -> Result<()> {
         // Read first: a database that cannot be read or is of another schema version fails
         // here, before any writer lock leaves a file beside it.
-        if self.connect(current_schema)? {
-            INDEXED.lock().unwrap().insert(self.root.clone());
+        let stale = self.connect(|db| Ok(if current_schema(db)? { Some(stale_objects(db)?) } else { None }))?;
+        let Some(stale) = stale else { return Ok(()) };
+        if stale {
+            if self.holds_writer() {
+                return Err(Error::new("Runtime", format!(
+                    "{}: the first open in this process found schema objects to refresh while this thread holds the writer lock; open the store before taking it",
+                    self.root.display()
+                )));
+            }
+            self.locked(|| self.connect(bring_objects))?;
         }
+        INDEXED.lock().unwrap().insert(self.root.clone());
         Ok(())
     }
     /// The lookup indexes this database lacks (a database only ever opened by an earlier
