@@ -121,6 +121,53 @@ struct PhaseNotice<'a> {
     phase: &'a str,
 }
 
+#[derive(Deserialize)]
+struct ControlRequested {
+    #[serde(default)]
+    requested: Option<nodecore::intents::Requested>,
+}
+
+/// Lightweight `(state, phase)` lookup via `fleet_location` and spec-free `views::joined`,
+/// avoiding full `GET /fleets/{id}` (which builds ~1 MB `usage.accounting` and queries disk/datasets).
+fn fleet_phase_brief(root: &Path, fleet_id: &str) -> Option<FleetPhaseBrief> {
+    let node = crate::api::open(root).ok()?;
+    let listed = crate::handlers::fleet_location(&node, fleet_id).ok()?;
+    let row = node
+        .c
+        .effects
+        .store
+        .connect(|db| Ok(::store::views::joined(db, ::store::views::Which::Named(&listed.name), false)?))
+        .ok()?
+        .into_iter()
+        .next()?;
+    let phase = ::store::phases::Phase::of(&row.name, row.phase.as_deref()).ok()?;
+    let requested = row
+        .control_document
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<ControlRequested>(text).ok())
+        .and_then(|c| c.requested)
+        .or_else(|| {
+            row.intent_state
+                .as_deref()
+                .and_then(|text| nodecore::intents::decode_fleet(text).ok())
+                .map(|intent| intent.requested)
+        });
+    let requested_stopped = match requested {
+        Some(r) => r == nodecore::intents::Requested::Stopped,
+        None => phase == ::store::phases::Phase::Stopped,
+    };
+    let degraded = row
+        .recovery_state
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<nodecore::recovery::RecoveryState>(text).ok())
+        .is_some_and(|s| !s.is_empty());
+    let (state, reported_phase, _) = ::store::phases::reported(phase, requested_stopped, degraded);
+    Some(FleetPhaseBrief {
+        fleet_state: state.to_owned(),
+        fleet_phase: reported_phase.to_owned(),
+    })
+}
+
 fn node_get(root: &Path, path: &str, query: &str) -> Result<(u16, Vec<u8>), String> {
     let full = format!("{}{path}", crate::handlers::PREFIX);
     crate::api::handle_encoded(root, "GET", &full, query, b"", "", "", "local operator (public API)")
@@ -227,20 +274,17 @@ impl FleetSseReader {
             }
         }
 
-        let fleet_path = format!("/fleets/{}", self.fleet_id);
-        if let Ok((200, bytes)) = node_get(&self.root, &fleet_path, "") {
-            if let Ok(brief) = serde_json::from_slice::<FleetPhaseBrief>(&bytes) {
-                if brief.fleet_state != self.last_fleet_state || brief.fleet_phase != self.last_fleet_phase {
-                    self.last_fleet_state = brief.fleet_state;
-                    self.last_fleet_phase = brief.fleet_phase;
-                    if let Ok(text) = serde_json::to_string(&PhaseNotice {
-                        state: &self.last_fleet_state,
-                        phase: &self.last_fleet_phase,
-                    }) {
-                        emitted = true;
-                        self.buf
-                            .extend_from_slice(format!("event: phase\ndata: {text}\n\n").as_bytes());
-                    }
+        if let Some(brief) = fleet_phase_brief(&self.root, &self.fleet_id) {
+            if brief.fleet_state != self.last_fleet_state || brief.fleet_phase != self.last_fleet_phase {
+                self.last_fleet_state = brief.fleet_state;
+                self.last_fleet_phase = brief.fleet_phase;
+                if let Ok(text) = serde_json::to_string(&PhaseNotice {
+                    state: &self.last_fleet_state,
+                    phase: &self.last_fleet_phase,
+                }) {
+                    emitted = true;
+                    self.buf
+                        .extend_from_slice(format!("event: phase\ndata: {text}\n\n").as_bytes());
                 }
             }
         }

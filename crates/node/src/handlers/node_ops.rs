@@ -230,8 +230,24 @@ pub(super) struct AdvertisedModel {
     pub(super) adapters: Vec<String>,
 }
 
-pub(super) static HEALTH: LazyLock<Mutex<std::collections::HashMap<std::ffi::OsString, (f64, ModelHealth)>>> =
-    LazyLock::new(Mutex::default);
+#[derive(Default)]
+struct HealthCache {
+    entries: std::collections::HashMap<std::ffi::OsString, (f64, ModelHealth)>,
+    refreshing: std::collections::HashSet<std::ffi::OsString>,
+}
+
+static HEALTH: LazyLock<(Mutex<HealthCache>, std::sync::Condvar)> =
+    LazyLock::new(|| (Mutex::new(HealthCache::default()), std::sync::Condvar::new()));
+
+struct HealthRefreshGuard(std::ffi::OsString);
+impl Drop for HealthRefreshGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = &*HEALTH;
+        lock.lock().unwrap_or_else(|p| p.into_inner()).refreshing.remove(&self.0);
+        cv.notify_all();
+    }
+}
+
 // ``{name: (healthy, detail)}`` for every named model this node provides (the
 // driver's receipt), probed at the endpoint its platform ``models`` entry names. A fleet names these models only;
 // the endpoints stay here (node/api/SPEC.md "Named models").
@@ -239,12 +255,27 @@ pub fn model_health(c: &Node) -> Result<ModelHealth> {
     let adv: AdvertisedModels =
         serde_json::from_value(c.advertised(Some(&json!({})))?).map_err(json_error)?;
     let offered: BTreeSet<_> = adv.models.into_iter().map(|m| m.name).collect();
-    let mut cache = HEALTH.lock().unwrap();
-    if let Some((at, value)) = cache.get(c.root().as_os_str()) {
-        if kernel::clock::monotonic() - at < multiplet_config::get().api.model_health_cache_s && offered.iter().eq(value.keys()) {
-            return Ok(value.clone());
+    let root_key = c.root().as_os_str().to_owned();
+    let ttl = multiplet_config::get().api.model_health_cache_s;
+    let (lock, cv) = &*HEALTH;
+    {
+        let mut cache = lock.lock().unwrap();
+        loop {
+            if let Some((at, value)) = cache.entries.get(&root_key) {
+                if kernel::clock::monotonic() - at < ttl && offered.iter().eq(value.keys()) {
+                    return Ok(value.clone());
+                }
+            }
+            if cache.refreshing.contains(&root_key) {
+                cache = cv.wait(cache).unwrap();
+                continue;
+            }
+            cache.refreshing.insert(root_key.clone());
+            break;
         }
     }
+    // Singleflight: probe TCP endpoints outside `HEALTH` lock; guard clears `refreshing` on error/panic.
+    let _guard = HealthRefreshGuard(root_key.clone());
     let backend = c.setting("backend")?;
     let mut config = json!({});
     if let Some(path) = backend.get("platform").and_then(Value::as_str).filter(|p| !p.is_empty()) {
@@ -264,7 +295,10 @@ pub fn model_health(c: &Node) -> Result<ModelHealth> {
         };
         value.insert(name, ModelStatus { healthy, detail });
     }
-    cache.insert(c.root().as_os_str().to_owned(), (kernel::clock::monotonic(), value.clone()));
+    {
+        let mut cache = lock.lock().unwrap();
+        cache.entries.insert(root_key, (kernel::clock::monotonic(), value.clone()));
+    }
     Ok(value)
 }
 pub(super) fn unavailable_profiles(c: &Node, profiles: &[String]) -> Result<Vec<(String, Option<String>)>> {

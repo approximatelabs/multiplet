@@ -145,7 +145,29 @@ fn query_param(query: &str, key: &str) -> Option<String> {
 /// Derive per-fleet and per-agent usage accounting directly from L2 (`effects/effects.log`).
 pub fn usage_json(root: &std::path::Path, fleet: Option<&str>, agent: Option<&str>) -> std::result::Result<Json, String> {
     let meter = multiplet_meter::execution_meter::Meter::new();
-    let mut items = meter.all_usage_reports(root, fleet, agent).map_err(|e| e.to_string())?;
+    let mut items = if let Some(fid) = fleet {
+        // Resolve the fleet in the node store when available so single-fleet queries go straight
+        // to that fleet's scoped log without touching any other fleet.
+        if let Ok(node) = open(root) {
+            if let Ok(listed) = crate::handlers::fleet_location(&node, fid) {
+                if let Some(rel) = listed.workspace.as_deref() {
+                    let work = node.c.workspace(rel);
+                    meter.usage_report(&work, Some(&listed.uid), agent)
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                meter.all_usage_reports(root, Some(fid), agent).map_err(|e| e.to_string())?
+            }
+        } else {
+            meter.all_usage_reports(root, Some(fid), agent).map_err(|e| e.to_string())?
+        }
+    } else {
+        meter.all_usage_reports(root, None, agent).map_err(|e| e.to_string())?
+    };
     for item in &mut items {
         if let Some(obj) = item.as_object_mut() {
             let running = obj.get("running").and_then(Json::as_bool).unwrap_or(false);
@@ -594,26 +616,26 @@ impl Node {
     }
     /// Billable counters from the effects fold, or the exact
     /// zero of a fleet never metered, or None.
+    /// Computes both counters and accounting from ONE fold snapshot (cached by fold watermark).
     pub fn usage_view(&self, fleet: &FleetView) -> ApiResult<Json> {
         let work = std::path::Path::new(&fleet.project_path);
         let uid = fleet.uid.as_str();
-        let usage = self.c.meter.view(work, multiplet_meter::execution_meter::View { uid: Some(uid), ..Default::default() })
-            .map_err(kernel_error)?;
-        let Some(mut usage) = usage else {
-            return Ok(if uid.is_empty() || !self.c.meter.never_metered(work) { Json::Null } else { usage_zero(uid) });
+        let (built, never_metered) = self.c.meter.view_and_report(work, Some(uid)).map_err(kernel_error)?;
+        let Some(built) = built else {
+            return Ok(if uid.is_empty() || !never_metered { Json::Null } else { usage_zero(uid) });
         };
+        let mut usage = built.0.clone();
         usage.active_seconds = usage.billable_seconds;
         usage.agent_seconds = usage.billable_agent_seconds;
         usage.unit_ticks.clone_from(&usage.billable_unit_ticks);
         usage.unit_seconds = usage.billable_unit_seconds;
         let mut out = json_of(&usage)?;
         out["counter_scope"] = "billable".into();
-        if let Ok(Some(acc)) = self.c.meter.usage_report(work, Some(uid), None) {
-            if let Some(untraced) = acc.get("untraced_seconds").cloned() {
-                out["untraced_seconds"] = untraced;
-            }
-            out["accounting"] = acc;
+        let acc = built.1.clone();
+        if let Some(untraced) = acc.get("untraced_seconds").cloned() {
+            out["untraced_seconds"] = untraced;
         }
+        out["accounting"] = acc;
         Ok(out)
     }
     pub fn build_times(&self, build: &::store::builds::Build) -> ApiResult<controller::orchestration::builds::Times> {
@@ -848,12 +870,11 @@ impl nodecore::guest_files::FileTree for NodeGuest {
 impl Node {
     #[allow(clippy::too_many_arguments)]
     pub fn start_export(&self, id: &str, fleet: &str, files: NodeGuest, parts: &[String],
-        name: Option<&str>, label: &str, snapshot: bool, limit: Option<u64>) -> ApiResult<()> {
-        nodecore::transfers::start(&self.c.effects.store.root, id, fleet,
-            Box::new(files), parts, name, label, snapshot, limit).map_err(api_error)
+        name: Option<&str>, label: &str, snapshot: bool, limit: Option<u64>,
+        reading: nodecore::run_storage::Reading) -> ApiResult<()> {
+        nodecore::transfers::start_with_hold(&self.c.effects.store.root, id, fleet,
+            Box::new(files), parts, name, label, snapshot, limit, Some(reading)).map_err(api_error)
     }
-
-
 }
 
 impl Node {

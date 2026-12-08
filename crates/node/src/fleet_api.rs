@@ -15,7 +15,7 @@ use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Identity and granted scopes resolved from a peer VM's IP address.
@@ -86,6 +86,7 @@ fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
 pub struct NodeBackend {
     root: PathBuf,
     index: RwLock<IpIndex>,
+    refresh: Mutex<()>,
 }
 
 impl NodeBackend {
@@ -93,6 +94,7 @@ impl NodeBackend {
         Self {
             root,
             index: RwLock::new(IpIndex::default()),
+            refresh: Mutex::new(()),
         }
     }
 
@@ -187,27 +189,33 @@ impl Backend for NodeBackend {
                 }
             }
         }
-        let mut guard = self.index.write().unwrap();
+        let _refreshing = self.refresh.lock().unwrap();
         let now = Instant::now();
-        let fresh = guard.refreshed_at.is_some_and(|t| now.duration_since(t) < ttl);
-        if fresh {
-            if let Some(entry) = guard.entries.get(&peer_ip) {
-                if file_stamp(&entry.record_path) == entry.record_stamp {
-                    return Some(entry.caller.clone());
+        {
+            let guard = self.index.read().unwrap();
+            let fresh = guard.refreshed_at.is_some_and(|t| now.duration_since(t) < ttl);
+            if fresh {
+                if let Some(entry) = guard.entries.get(&peer_ip) {
+                    if file_stamp(&entry.record_path) == entry.record_stamp {
+                        return Some(entry.caller.clone());
+                    }
+                } else if guard
+                    .last_miss_refresh
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(250))
+                {
+                    return None;
                 }
-            } else if guard
-                .last_miss_refresh
-                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(250))
-            {
-                return None;
             }
         }
+        // Scan SQLite + workspace files OUTSIDE `self.index.write()` so concurrent cache hits never stall.
         let entries = self.scan_index()?;
         let found = entries.get(&peer_ip).map(|e| e.caller.clone());
+        let refreshed = Instant::now();
+        let mut guard = self.index.write().unwrap();
         guard.entries = entries;
-        guard.refreshed_at = Some(now);
+        guard.refreshed_at = Some(refreshed);
         if found.is_none() {
-            guard.last_miss_refresh = Some(now);
+            guard.last_miss_refresh = Some(refreshed);
         }
         found
     }

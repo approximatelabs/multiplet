@@ -214,16 +214,17 @@ fn record(root: &Path, id: &str) -> Result<Option<ExportRecord>> {
         }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Packing,
     Uploading,
+    Removing,
 }
 
 struct Claim(Key);
 impl Drop for Claim {
     fn drop(&mut self) {
-        STATE.lock().unwrap().active.remove(&self.0);
+        STATE.lock().unwrap_or_else(|p| p.into_inner()).active.remove(&self.0);
     }
 }
 
@@ -233,6 +234,9 @@ fn key(root: &Path, id: &str) -> Key {
 
 pub fn status(root: &Path, id: &str, fleet: &str) -> Result<Option<ExportView>> {
     let active = STATE.lock().unwrap().active.get(&key(root, id)).copied();
+    if active == Some(Activity::Removing) {
+        return Ok(None);
+    }
     let Some(record) = record(root, id)?.filter(|record| record.fleet == fleet) else {
         return Ok(None);
     };
@@ -266,7 +270,10 @@ fn folder_id(folder: &Path) -> Option<&str> {
     folder.file_name()?.to_str().filter(|name| EXPORT_ID.is_match(name))
 }
 
-fn make_room(root: &Path, id: &str, fleet: &str, active: &HashMap<Key, Activity>) -> Result<()> {
+/// Select oldest idle staged exports to evict so `fleet` stays within `MAX_STAGED_PER_FLEET`,
+/// marking each chosen export `Activity::Removing` under `STATE.lock()` and returning their
+/// `(Claim, PathBuf)` pairs so the caller deletes them AFTER dropping `STATE.lock()`.
+fn plan_evictions(root: &Path, id: &str, fleet: &str, active: &mut HashMap<Key, Activity>) -> Result<Vec<(Claim, PathBuf)>> {
     let base = root.join("exports");
     let mut staged = Vec::new();
     if base.is_dir() {
@@ -275,30 +282,47 @@ fn make_room(root: &Path, id: &str, fleet: &str, active: &HashMap<Key, Activity>
             let Some(other) = folder_id(&folder).filter(|other| *other != id) else {
                 continue;
             };
+            let k = key(root, other);
+            let activity = active.get(&k).copied();
+            if activity == Some(Activity::Removing) {
+                continue;
+            }
             if let Some(record) = record(root, other)?.filter(|record| record.fleet == fleet) {
-                staged.push((record.created_at, active.contains_key(&key(root, other)), folder));
+                staged.push((record.created_at, activity.is_some(), k, folder));
             }
         }
     }
     staged.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut evict = Vec::new();
     while staged.len() >= MAX_STAGED_PER_FLEET as usize {
-        let Some(i) = staged.iter().position(|(_, active, _)| !active) else {
+        let Some(i) = staged.iter().position(|(_, is_active, _, _)| !is_active) else {
             return Err(transfer_error(format!("this fleet has {} exports being packed or uploaded", staged.len())));
         };
-        rmtree(&staged.remove(i).2);
+        let (_, _, k, folder) = staged.remove(i);
+        active.insert(k.clone(), Activity::Removing);
+        evict.push((Claim(k), folder));
     }
-    Ok(())
+    Ok(evict)
 }
 
 pub fn remove(root: &Path, id: &str, fleet: &str) -> Result<bool> {
-    let state = STATE.lock().unwrap();
-    if record(root, id)?.is_none_or(|record| record.fleet != fleet) {
-        return Ok(false);
-    }
-    if state.active.contains_key(&key(root, id)) {
-        return Err(transfer_error("the export is still being packed or uploaded"));
-    }
-    rmtree(&_dir(root, id)?);
+    let k = key(root, id);
+    let folder = _dir(root, id)?;
+    let _claim = {
+        let mut state = STATE.lock().unwrap();
+        if let Some(act) = state.active.get(&k).copied() {
+            if act == Activity::Removing {
+                return Ok(false);
+            }
+            return Err(transfer_error("the export is still being packed or uploaded"));
+        }
+        if record(root, id)?.is_none_or(|record| record.fleet != fleet) {
+            return Ok(false);
+        }
+        state.active.insert(k.clone(), Activity::Removing);
+        Claim(k)
+    };
+    rmtree(&folder);
     Ok(true)
 }
 
@@ -310,16 +334,24 @@ pub fn sweep(root: &Path, now: f64) -> Result<()> {
     let oldest = now - STAGE_TTL_S as f64;
     for folder in directories(&base)? {
         let folder = folder?;
-        let state = STATE.lock().unwrap();
-        if let Some(id) = folder_id(&folder) {
-            if state.active.contains_key(&key(root, id)) {
-                continue;
+        let claim = {
+            let mut state = STATE.lock().unwrap();
+            if let Some(id) = folder_id(&folder) {
+                let k = key(root, id);
+                if state.active.contains_key(&k) {
+                    continue;
+                }
+                if record(root, id)?.is_some_and(|record| record.created_at >= oldest) {
+                    continue;
+                }
+                state.active.insert(k.clone(), Activity::Removing);
+                Some(Claim(k))
+            } else {
+                None
             }
-            if record(root, id)?.is_some_and(|record| record.created_at >= oldest) {
-                continue;
-            }
-        }
+        };
         rmtree(&folder);
+        drop(claim);
     }
     Ok(())
 }
@@ -665,6 +697,7 @@ fn snapshot(
     Ok((Box::new(hostbase::filetree::LocalTree { root: target }), counts.skipped))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     root: &Path,
     id: &str,
@@ -676,23 +709,48 @@ pub fn start(
     snapshot: bool,
     limit: Option<u64>,
 ) -> Result<()> {
+    start_with_hold(root, id, fleet, files, parts, name, label, snapshot, limit, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn start_with_hold(
+    root: &Path,
+    id: &str,
+    fleet: &str,
+    files: Box<dyn FileTree + Send>,
+    parts: &[String],
+    name: Option<&str>,
+    label: &str,
+    snapshot: bool,
+    limit: Option<u64>,
+    hold: Option<crate::run_storage::Reading>,
+) -> Result<()> {
     let folder = _dir(root, id)?;
     let key = key(root, id);
-    {
+    let evicted = {
         let mut state = STATE.lock().unwrap();
+        if let Some(act) = state.active.get(&key).copied() {
+            if act == Activity::Removing {
+                return Err(transfer_error("export_id is being removed"));
+            }
+            return Ok(());
+        }
         let previous = record(root, id)?;
         if previous.as_ref().is_some_and(|record| record.fleet != fleet) {
             return Err(transfer_error("export_id is in use"));
         }
-        if state.active.contains_key(&key)
-            || previous.is_some_and(|record| record.state != ExportState::Packing)
-        {
+        if previous.is_some_and(|record| record.state != ExportState::Packing) {
             return Ok(());
         }
-        make_room(root, id, fleet, &state.active)?;
+        let evicted = plan_evictions(root, id, fleet, &mut state.active)?;
         state.active.insert(key.clone(), Activity::Packing);
-    }
+        evicted
+    };
     let claim = Claim(key);
+    for (evict_claim, old_folder) in evicted {
+        rmtree(&old_folder);
+        drop(evict_claim);
+    }
     kernel::fs::mkdirs(&folder)?;
     let record = ExportRecord {
         export_id: id.into(),
@@ -718,6 +776,7 @@ pub fn start(
     let parts = parts.to_vec();
     spawn(worker, Box::new(move || {
         let _claim = claim;
+        let _hold = hold;
         pack(&root, folder, record, files, parts, name.as_deref(), limit)
     }))
 }
@@ -813,7 +872,10 @@ pub fn upload(
         if parts.iter().any(|part| !(1..=count).contains(&part.part_number)) {
             return Err(transfer_error(format!("parts must be [{{part_number 1..{count}, url}}]")));
         }
-        if state.active.contains_key(&key) {
+        if let Some(act) = state.active.get(&key).copied() {
+            if act == Activity::Removing {
+                return Err(Error::from(kernel::Error::not_found("unknown export")));
+            }
             return Ok(());
         }
         state.active.insert(key.clone(), Activity::Uploading);

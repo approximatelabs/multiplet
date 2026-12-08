@@ -1088,8 +1088,14 @@ pub fn save_projection(cache: &Path, p: &Projection) -> Result<()> {
 /// `save_projection` into a folder that is there.
 fn write_projection(cache: &Path, p: &Projection) -> Result<()> {
     let control = effects_log::control_root(cache);
-    let temporary = multiplet_kernel::fs::sibling(cache, &format!(".{}.tmp", std::process::id()));
+    static NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nonce = NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = multiplet_kernel::fs::sibling(cache, &format!(".{}.{nonce}.tmp", std::process::id()));
     std::fs::write(&temporary, encode(p)).map_err(|e| Error::os(&e, Some(&temporary)))?;
     crate::system::share(&temporary, control);
-    std::fs::rename(&temporary, cache).map_err(|e| Error::os(&e, Some(&temporary)))
+    if let Err(e) = std::fs::rename(&temporary, cache) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(Error::os(&e, Some(&temporary)));
+    }
+    Ok(())
 }

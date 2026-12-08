@@ -547,14 +547,19 @@ pub fn retained(root: &Path) -> Result<Vec<Retained>> {
 }
 
 fn retain(root: &Path, totals: &Retained) -> Result<()> {
-    if retained(root)?.iter().any(|r| r.fleet == totals.fleet) {
+    let root = normalize(root);
+    let path = root.join(LOG_DIR).join(RETAINED);
+    let lock_path = multiplet_kernel::fs::sibling(&path, ".lock");
+    let lock_file = multiplet_kernel::fs::open_append(&lock_path)?;
+    system::share(&lock_path, &root);
+    let _lock = multiplet_kernel::fs::flocked(lock_file, libc::LOCK_EX)?;
+    if retained(&root)?.iter().any(|r| r.fleet == totals.fleet) {
         return Ok(()); // a retried erasure
     }
-    let path = normalize(root).join(LOG_DIR).join(RETAINED);
     let mut line = serde_json::to_vec(totals).map_err(|err| Error::invalid(err.to_string()))?;
     line.push(b'\n');
     let mut file = multiplet_kernel::fs::open_append(&path)?;
-    system::share(&path, &normalize(root));
+    system::share(&path, &root);
     let io = |err: std::io::Error| Error::os(&err, Some(&path));
     // A torn line from a crash mid-append must not swallow this one.
     if file.metadata().map_err(io)?.len() > 0 {
@@ -879,4 +884,30 @@ fn finish(root: &Path) -> Result<()> {
     multiplet_kernel::fs::fsync_dir(&effects)?;
     fs::remove_file(&marker).map_err(|e| Error::os(&e, Some(&marker)))?;
     multiplet_kernel::fs::fsync_dir(&fleets)
+}
+
+#[cfg(test)]
+mod retain_lock_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_retain_deduplicates_and_keeps_valid_jsonl() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(LOG_DIR)).unwrap();
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                s.spawn(move || {
+                    for i in 0..10 {
+                        let totals = Retained { fleet: format!("f-{}", (i + t) % 5), ticks: 1, ..Default::default() };
+                        retain(root, &totals).unwrap();
+                    }
+                });
+            }
+        });
+        let rows = retained(root).unwrap();
+        assert_eq!(rows.len(), 5, "concurrent retain must not duplicate rows: {rows:?}");
+        let raw = fs::read_to_string(root.join(LOG_DIR).join(RETAINED)).unwrap();
+        assert_eq!(raw.lines().count(), 5);
+    }
 }

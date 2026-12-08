@@ -146,11 +146,27 @@ type Key = (PathBuf, Source);
 struct Open {
     viewer: OnceLock<Arc<Viewer>>,
     lock: Mutex<()>,
+    closed: std::sync::atomic::AtomicBool,
     /// A live viewer of a stopped fleet holds its images mounted until it is closed.
     reading: Mutex<Option<crate::run_storage::Reading>>,
 }
 impl Open {
+    fn new() -> Self {
+        Self {
+            viewer: OnceLock::new(),
+            lock: Mutex::new(()),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            reading: Mutex::new(None),
+        }
+    }
+    fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn mark_closed(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::Release);
+    }
     fn close(&self) {
+        self.mark_closed();
         if let Some(v) = self.viewer.get() {
             v.close()
         }
@@ -187,9 +203,16 @@ fn running(work: &Path) -> bool {
     matches!(meter::execution_meter::running(work), Ok(Some(true)))
 }
 
-/// The entries to let go at ``now``: idle ones (a running fleet's live run is kept) and
-/// the least recently used past each bound; ``keep`` is the one being opened.
-fn evict(cache: &mut Cache, state: &State, now: f64, keep: Option<&Key>) -> Vec<Arc<Open>> {
+/// The entries to let go at ``now`` given the precomputed set of still-running live workspaces:
+/// idle ones (a running fleet's live run is kept) and the least recently used past each bound;
+/// ``keep`` is the one being opened. Marks every evicted entry closed while holding the cache lock.
+fn evict_locked(
+    cache: &mut Cache,
+    state: &State,
+    now: f64,
+    keep: Option<&Key>,
+    still_running: &std::collections::HashSet<PathBuf>,
+) -> Vec<Arc<Open>> {
     let mut dropped = vec![];
     let config = multiplet_config::get();
     let mut i = 0;
@@ -197,8 +220,10 @@ fn evict(cache: &mut Cache, state: &State, now: f64, keep: Option<&Key>) -> Vec<
         let row = &cache.entries[i];
         let live = row.key.1 == Source::Live;
         let idle = if live { config.viewer.live_idle_s } else { config.viewer.archive_idle_s };
-        if !(live && running(&row.key.0)) && keep != Some(&row.key) && now - row.used > idle {
-            dropped.push(cache.entries.remove(i).unwrap().entry)
+        if !(live && still_running.contains(&row.key.0)) && keep != Some(&row.key) && now - row.used > idle {
+            let entry = cache.entries.remove(i).unwrap().entry;
+            entry.mark_closed();
+            dropped.push(entry);
         } else {
             i += 1
         }
@@ -209,16 +234,46 @@ fn evict(cache: &mut Cache, state: &State, now: f64, keep: Option<&Key>) -> Vec<
         for key in &keys[..keys.len().saturating_sub(cap)] {
             if Some(key) != keep {
                 let i = cache.entries.iter().position(|r| &r.key == key).unwrap();
-                dropped.push(cache.entries.remove(i).unwrap().entry);
+                let entry = cache.entries.remove(i).unwrap().entry;
+                entry.mark_closed();
+                dropped.push(entry);
             }
         }
     }
     dropped
 }
 
+/// Evict idle and over-capacity entries, checking `meter::execution_meter::running()` outside `state.cache`.
+fn evict_from(state: &State, now: f64, keep: Option<&Key>) -> Vec<Arc<Open>> {
+    let live_idle_s = multiplet_config::get().viewer.live_idle_s;
+    let candidates: Vec<PathBuf> = {
+        let cache = state.cache.lock().unwrap();
+        cache.entries
+            .iter()
+            .filter(|r| r.key.1 == Source::Live && keep != Some(&r.key) && now - r.used > live_idle_s)
+            .map(|r| r.key.0.clone())
+            .collect()
+    };
+    let mut still_running = std::collections::HashSet::new();
+    for work in candidates {
+        if running(&work) {
+            still_running.insert(work);
+        }
+    }
+    let mut cache = state.cache.lock().unwrap();
+    evict_locked(&mut cache, state, now, keep, &still_running)
+}
+
+fn close_entries(entries: Vec<Arc<Open>>) {
+    for entry in entries {
+        let _held = entry.lock.lock().unwrap();
+        entry.close();
+    }
+}
+
 fn sweep_once(state: &State) {
-    let dropped = evict(&mut state.cache.lock().unwrap(), state, kernel::clock::monotonic(), None);
-    dropped.iter().for_each(|e| e.close());
+    let dropped = evict_from(state, kernel::clock::monotonic(), None);
+    close_entries(dropped);
 }
 
 fn ensure_sweeper(state: &Arc<State>) -> Result<()> {
@@ -248,6 +303,7 @@ pub fn forget(state: &State, work: &Path) {
         cache.entries.retain(|row| {
             let ours = row.key.0 == work;
             if ours {
+                row.entry.mark_closed();
                 taken.push(row.entry.clone());
             }
             !ours
@@ -257,15 +313,21 @@ pub fn forget(state: &State, work: &Path) {
         }
         taken
     };
-    for entry in entries {
-        let _held = entry.lock.lock().unwrap();
-        entry.close();
-    }
+    close_entries(entries);
 }
 
 pub fn close_all(state: &State) {
-    let entries = std::mem::take(&mut state.cache.lock().unwrap().entries);
-    entries.iter().for_each(|row| row.entry.close());
+    let entries: Vec<Arc<Open>> = {
+        let taken = std::mem::take(&mut state.cache.lock().unwrap().entries);
+        taken
+            .into_iter()
+            .map(|row| {
+                row.entry.mark_closed();
+                row.entry
+            })
+            .collect()
+    };
+    close_entries(entries);
 }
 
 /// ``<archive root>/<workspace name>``: the fleet's run versions.
@@ -449,13 +511,26 @@ pub fn viewer(state: &Arc<State>, fleet: Arc<dyn Fleet>, views: &dyn Views,
         None => default_source(fleet.as_ref(), stopped)?,
     };
     let work = fleet.workspace()?;
-    let mut reading = None;
+    let key = (work.clone(), source);
+    let now = kernel::clock::monotonic();
+    // Fast path: return an already-open cached viewer BEFORE touching exports_readable() or disk.
+    {
+        let mut cache = state.cache.lock().unwrap();
+        if let Some(i) = cache.entries.iter().position(|r| r.key == key) {
+            let entry = cache.entries.remove(i).unwrap().entry;
+            cache.entries.push_back(Timed { key: key.clone(), used: now, entry: entry.clone() });
+            if !entry.is_closed() {
+                if let Some(v) = entry.viewer.get() {
+                    return Ok(v.clone());
+                }
+            }
+        }
+    }
     let path = match source {
         Source::Live => {
             if !work.is_dir() {
                 return Err(Error::not_found("the fleet has no run folder on this node"));
             }
-            reading = Some(fleet.exports_readable(&views.roots(&work)?)?);
             work.clone()
         }
         Source::Archive(n) => archive_root(fleet.as_ref())?
@@ -463,24 +538,42 @@ pub fn viewer(state: &Arc<State>, fleet: Arc<dyn Fleet>, views: &dyn Views,
             .filter(|p| saved(p))
             .ok_or_else(|| Error::not_found(format!("no saved archive {n} for this fleet")))?,
     };
-    let key = (work.clone(), source);
-    let now = kernel::clock::monotonic();
-    let (entry, dropped) = {
+    let entry = {
         let mut cache = state.cache.lock().unwrap();
         let entry = match cache.entries.iter().position(|r| r.key == key) {
             Some(i) => cache.entries.remove(i).unwrap().entry,
-            None => Arc::new(Open { viewer: OnceLock::new(), lock: Mutex::new(()), reading: Mutex::new(None) }),
+            None => Arc::new(Open::new()),
         };
         cache.entries.push_back(Timed { key: key.clone(), used: now, entry: entry.clone() });
-        let dropped = evict(&mut cache, state, now, Some(&key));
-        (entry, dropped)
+        entry
     };
-    dropped.iter().for_each(|e| e.close());
+    let dropped = evict_from(state, now, Some(&key));
+    close_entries(dropped);
     ensure_sweeper(state)?;
     let _held = entry.lock.lock().unwrap();
+    if entry.is_closed() {
+        return Err(Error::not_found(CANNOT_OPEN));
+    }
     if let Some(v) = entry.viewer.get() {
         return Ok(v.clone());
     }
+    let remove_failed = |state: &State, key: &Key, entry: &Arc<Open>| {
+        let mut cache = state.cache.lock().unwrap();
+        if let Some(i) = cache.entries.iter().position(|r| r.key == *key && Arc::ptr_eq(&r.entry, entry)) {
+            cache.entries.remove(i);
+        }
+        entry.mark_closed();
+    };
+    let reading = match source {
+        Source::Live => match views.roots(&work).and_then(|roots| fleet.exports_readable(&roots)) {
+            Ok(reading) => Some(reading),
+            Err(e) => {
+                remove_failed(state, &key, &entry);
+                return Err(e);
+            }
+        },
+        Source::Archive(_) => None,
+    };
     let opened = match source {
         Source::Live => fleet
             .tokenizer_dirs()
@@ -490,25 +583,33 @@ pub fn viewer(state: &Arc<State>, fleet: Arc<dyn Fleet>, views: &dyn Views,
     let opened = match opened {
         Ok(v) => v,
         Err(e) => {
-            let mut cache = state.cache.lock().unwrap();
-            if let Some(i) = cache.entries.iter().position(|r| r.key == key && Arc::ptr_eq(&r.entry, &entry)) {
-                cache.entries.remove(i);
-            }
+            remove_failed(state, &key, &entry);
             views.log(&format!("viewing: cannot open {source} of fleet {}: {e}", fleet.name()));
             return Err(Error::not_found(CANNOT_OPEN));
         }
     };
     *opened.download_limit.lock().unwrap() = Some(multiplet_config::get().viewer.download_max_bytes as i64);
-    let guard = fleet.exposure_guard()?;
+    let guard = match fleet.exposure_guard() {
+        Ok(g) => g,
+        Err(e) => {
+            opened.close();
+            remove_failed(state, &key, &entry);
+            return Err(e);
+        }
+    };
     *opened.node_guard.lock().unwrap() = Some(Arc::new(move |bytes, source| guard.check_bytes(bytes, source)));
     let reporter = fleet.clone();
     *opened.on_exposure.lock().unwrap() = Some(Arc::new(move |source| Ok(reporter.report_exposure(source)?)));
+    let cache = state.cache.lock().unwrap();
+    if entry.is_closed() {
+        drop(cache);
+        opened.close();
+        drop(reading);
+        return Err(Error::not_found(CANNOT_OPEN));
+    }
     let _ = entry.viewer.set(opened.clone());
     *entry.reading.lock().unwrap() = reading;
-    let mut cache = state.cache.lock().unwrap();
-    if !cache.entries.iter().any(|r| r.key == key) {
-        cache.entries.push_back(Timed { key, used: now, entry: entry.clone() })
-    }
+    drop(cache);
     Ok(opened)
 }
 
@@ -558,29 +659,31 @@ mod tests {
     fn an_idle_running_fleet_keeps_its_live_run_and_a_stopped_one_lets_it_go() {
         let temp = tempfile::tempdir().unwrap();
         let state = State::default();
-        let mut cache = state.cache.lock().unwrap();
         let now = 1000.0;
-        for phase in ["running", "stopped"] {
-            let work = temp.path().join(phase);
-            fs::create_dir_all(work.join("runtime")).unwrap();
-            // A VM of the running fleet is open in its effects log (a workspace outside a
-            // node keeps its own log, keyed ".").
-            use meter::effects::{capture, log::EffectsLog, schema::{Effect, VmUnit}};
-            let vm = VmUnit { id: "v".into(), cpu_units: 100.into(), memory_mib: 256.into() };
-            let mut effects = vec![Effect::VmStarted { fleet: ".".into(), counter: "u:x".into(), vms: vec![vm.clone()], uid: None }];
-            if phase == "stopped" {
-                effects.push(Effect::VmExited { fleet: ".".into(), counter: "u:x".into(), vms: vec![vm.id], cause: "stopped".into() });
+        {
+            let mut cache = state.cache.lock().unwrap();
+            for phase in ["running", "stopped"] {
+                let work = temp.path().join(phase);
+                fs::create_dir_all(work.join("runtime")).unwrap();
+                // A VM of the running fleet is open in its effects log (a workspace outside a
+                // node keeps its own log, keyed ".").
+                use meter::effects::{capture, log::EffectsLog, schema::{Effect, VmUnit}};
+                let vm = VmUnit { id: "v".into(), cpu_units: 100.into(), memory_mib: 256.into() };
+                let mut effects = vec![Effect::VmStarted { fleet: ".".into(), counter: "u:x".into(), vms: vec![vm.clone()], uid: None }];
+                if phase == "stopped" {
+                    effects.push(Effect::VmExited { fleet: ".".into(), counter: "u:x".into(), vms: vec![vm.id], cause: "stopped".into() });
+                }
+                EffectsLog::for_path(&capture::log_path(&work), true).append(&effects).unwrap();
+                cache.entries.push_back(Timed {
+                    key: (work, Source::Live),
+                    used: now - multiplet_config::get().viewer.live_idle_s - 60.0,
+                    entry: Arc::new(Open::new()),
+                });
             }
-            EffectsLog::for_path(&capture::log_path(&work), true).append(&effects).unwrap();
-            cache.entries.push_back(Timed {
-                key: (work, Source::Live),
-                used: now - multiplet_config::get().viewer.live_idle_s - 60.0,
-                entry: Arc::new(Open { viewer: OnceLock::new(), lock: Mutex::new(()), reading: Mutex::new(None) }),
-            });
         }
-        let dropped = evict(&mut cache, &state, now, None);
+        let dropped = evict_from(&state, now, None);
         assert_eq!(dropped.len(), 1);
-        let kept: Vec<_> = cache.entries.iter().map(|row| row.key.clone()).collect();
+        let kept: Vec<_> = state.cache.lock().unwrap().entries.iter().map(|row| row.key.clone()).collect();
         assert_eq!(kept, vec![(temp.path().join("running"), Source::Live)]);
     }
 }

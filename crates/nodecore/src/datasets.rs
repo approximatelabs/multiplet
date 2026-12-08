@@ -1026,6 +1026,10 @@ pub fn _pull(
     let mut fetched = 0u64;
     let cached = cached_files(root);
     let path = record_path(root, digest);
+    const SAVE_BLOBS: usize = 32;
+    const SAVE_INTERVAL_S: f64 = 2.0;
+    let mut dirty = 0usize;
+    let mut last_save = kernel::clock::monotonic();
     for (sha, size) in wanted {
         if !copy_cached(root, cached.get(&sha), &staging.join(&sha), size)? {
             let size = i64::try_from(size).map_err(|_| dataset("blob size exceeds the supported range"))?;
@@ -1033,6 +1037,15 @@ pub fn _pull(
         }
         fetched = fetched.saturating_add(size);
         record.progress.fetched = Some(fetched);
+        dirty += 1;
+        let now = kernel::clock::monotonic();
+        if dirty >= SAVE_BLOBS || now - last_save >= SAVE_INTERVAL_S {
+            save(&path, &record)?;
+            dirty = 0;
+            last_save = now;
+        }
+    }
+    if dirty > 0 {
         save(&path, &record)?;
     }
     materialize(root, digest, &manifest, &staging, images)?;
@@ -1041,13 +1054,11 @@ pub fn _pull(
     Ok(())
 }
 
-fn run_pull(
-    root: &Path,
-    digest: &str,
-    pins: &Pins,
-    images: Option<&ImageFn>,
-) -> Result<()> {
+fn try_pull_lock(root: &Path, digest: &str) -> Result<Option<kernel::fs::Locked>> {
     let path = record_path(root, digest);
+    if let Some(parent) = path.parent() {
+        kernel::fs::mkdirs(parent)?;
+    }
     let lock = path.with_extension("lock");
     let file = OpenOptions::new()
         .read(true)
@@ -1057,9 +1068,21 @@ fn run_pull(
         .mode(0o600)
         .open(&lock)
         .map_err(|e| Error::io(e, Some(&lock)))?;
-    let _lock = match kernel::fs::flocked(file, libc::LOCK_EX | libc::LOCK_NB) {
-        Err(err) if err.is_blocking() => return Ok(()),
-        result => result?,
+    match kernel::fs::flocked(file, libc::LOCK_EX | libc::LOCK_NB) {
+        Err(err) if err.is_blocking() => Ok(None),
+        result => result.map(Some).map_err(Error::from),
+    }
+}
+
+fn run_pull(
+    root: &Path,
+    digest: &str,
+    pins: &Pins,
+    images: Option<&ImageFn>,
+) -> Result<()> {
+    let path = record_path(root, digest);
+    let Some(_lock) = try_pull_lock(root, digest)? else {
+        return Ok(());
     };
     let Some(mut record) = pull_record(root, digest)? else {
         return Ok(());
@@ -1087,12 +1110,6 @@ fn run_pull(
         }
     });
     if let Err(err) = _pull(root, digest, &record, pins, wrapped.as_ref().map(|action| action as &ImageCall)) {
-        if !(err.is_os() || err.is_value() || err.is_control())
-            && !crate::presigned::is_store_error(&err.clone().into())
-            && !matches!(err.class.as_str(), "DatasetError" | "NotCached" | "DataError" | "SpecError" | "TransferError")
-        {
-            return Err(err);
-        }
         let mut latest = pull_record(root, digest)?.unwrap_or(record);
         latest.waiting_for = None;
         latest.state = PullState::Failed;
@@ -1107,7 +1124,7 @@ struct PullClaim((PathBuf, String));
 
 impl Drop for PullClaim {
     fn drop(&mut self) {
-        ACTIVE.lock().unwrap().remove(&self.0);
+        ACTIVE.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
     }
 }
 
@@ -1141,12 +1158,21 @@ pub fn request_pull(
     reserve(root, digest)?;
     if ready(root, digest)? {
         touch(root, digest);
-    } else {
+        return status(root, digest);
+    }
+    if let Some(lock) = try_pull_lock(root, digest)? {
+        if ready(root, digest)? {
+            touch(root, digest);
+            return status(root, digest);
+        }
         let record = PullRecord::new(request, kernel::clock::wall_time());
         save(&record_path(root, digest), &record)?;
+        drop(lock);
         start_pull(root, digest, pins, images)?;
     }
-    status(root, digest)
+    // If the lock was held, another pull or request_pull owns `.pulls/<digest>.json`:
+    // return its current status (or Pulling if a concurrent request_pull hasn't finished its atomic rename yet).
+    Ok(status(root, digest)?.or_else(|| Some(DatasetStatus::Pulling(PullProgress::default()))))
 }
 
 pub fn ensure(
@@ -1216,5 +1242,53 @@ mod idle_image_tests {
         // A version that is not cached is left alone.
         remount(dir.path(), &"c".repeat(64), Some(&images)).unwrap();
         assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn run_pull_marks_failed_on_non_allowlisted_errors_and_request_pull_respects_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let digest = "d".repeat(64);
+        let req = PullRequest {
+            manifest: ManifestSource { url: "http://127.0.0.1:9/manifest".into(), size: 64 },
+            blobs: vec![],
+        };
+        let mut rec = PullRecord::new(req, 1.0);
+        rec.progress.fetched = Some(42);
+        save(&record_path(root, &digest), &rec).unwrap();
+
+        // While `.pulls/<digest>.lock` is held, `request_pull` must NOT clobber `.pulls/<digest>.json`.
+        let held = try_pull_lock(root, &digest).unwrap().expect("lock free");
+        let fresh = PullRequest {
+            manifest: ManifestSource { url: "http://127.0.0.1:9/other".into(), size: 128 },
+            blobs: vec![],
+        };
+        let pins: Arc<Pins> = Arc::new(|| Ok(BTreeSet::new()));
+        let st = request_pull(root, &digest, fresh, pins.clone(), None).unwrap();
+        assert!(matches!(st, Some(DatasetStatus::Pulling(ref p)) if p.fetched == Some(42)), "{st:?}");
+        drop(held);
+
+        // Any error from `_pull` (e.g., HostTimeout/Unavailable/Capacity from host) must transition to Failed.
+        let no_pins = || Ok(BTreeSet::new());
+        let bad_manifest = serde_json::json!({"format": "multiplet-dataset/v1", "files": [], "blobs": []});
+        let raw = kernel::json::canonical_text(&bad_manifest).unwrap().into_bytes();
+        let actual_digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&raw));
+        let staging = _dir(root).join(".blobs").join(&actual_digest);
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join(&actual_digest), &raw).unwrap();
+        let req2 = PullRequest {
+            manifest: ManifestSource { url: "http://127.0.0.1:9/m".into(), size: raw.len() as i64 },
+            blobs: vec![],
+        };
+        save(&record_path(root, &actual_digest), &PullRecord::new(req2, 2.0)).unwrap();
+        let timeout_images = |_action: ImageAction, _d: &str| -> Result<()> {
+            Err(Error::new("HostTimeout", "host rpc timed out"))
+        };
+        run_pull(root, &actual_digest, &no_pins, Some(&timeout_images)).unwrap();
+        let after = status(root, &actual_digest).unwrap();
+        assert!(
+            matches!(after, Some(DatasetStatus::Failed(ref p)) if p.error.as_deref().is_some_and(|e| e.contains("timed out"))),
+            "HostTimeout must mark pull Failed instead of wedging in Pulling: {after:?}"
+        );
     }
 }

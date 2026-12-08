@@ -531,10 +531,9 @@ impl Forget<'_> {
                 if !cached.iter().any(|p| p.exists()) {
                     continue;
                 }
-                let active = nodecore::datasets::active_lock();
                 let _exclusive = nodecore::datasets::exclusive(&root)?;
                 let pins = self.c.dataset_pins().map_err(crate::env::to_driver)?;
-                if active.contains(&(root.clone(), digest.clone())) || pins.contains(digest) {
+                if pins.contains(digest) || nodecore::datasets::active_lock().contains(&(root.clone(), digest.clone())) {
                     return Err(conflict("a cached version is busy"));
                 }
                 let images = Some(crate::datasets::images(&root));

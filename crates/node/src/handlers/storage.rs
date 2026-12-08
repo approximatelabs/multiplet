@@ -46,7 +46,7 @@ pub struct ExportSource {
     pub parts: Vec<String>,
     pub name: Option<String>,
     pub label: String,
-    /// Holds the fleet's images mounted until the export has started (it stages a copy).
+    /// Holds the fleet's images mounted until the async export pack worker finishes.
     pub reading: nodecore::run_storage::Reading,
 }
 // ``(files, directory parts, file name or None, label)`` for an export's source: a
@@ -123,7 +123,7 @@ pub fn h_post_export(c: &Node, p: &Params, b: &Value, id: &str) -> JsonReply {
     let existing = c.export_status(&export, &fleet)?;
     if existing.is_none_or(|v| matches!(v.state, nodecore::transfers::ExportState::Interrupted)) {
         let src = export_source(c, &f, b)?;
-        c.start_export(&export, &fleet, src.files, &src.parts, src.name.as_deref(), &src.label, snap, export_limit(c, &f)?)
+        c.start_export(&export, &fleet, src.files, &src.parts, src.name.as_deref(), &src.label, snap, export_limit(c, &f)?, src.reading)
             .map_err(transfer_error)?;
     }
     Ok((202, json!(c.export_status(&export, &fleet)?)))

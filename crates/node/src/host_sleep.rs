@@ -1026,6 +1026,13 @@ pub fn route(root: &Path, method: &str, path: &str, body: &[u8]) -> Option<crate
         return Some(wire_err(503, "unavailable", "host service socket not configured"));
     };
     let work = node.c.workspace(&fleet.workspace);
+    let fenced = |run: Box<dyn FnOnce() -> crate::handlers::Wire>| -> Option<crate::handlers::Wire> {
+        match node.deletion_writer(Some(&work), || Ok(run())) {
+            Ok(wire) => Some(wire),
+            Err(crate::handlers::Error::Conflict(msg)) => Some(wire_err(409, "conflict", &msg)),
+            Err(e) => Some(wire_err(500, "internal", e.message())),
+        }
+    };
     match action {
         "wake" => {
             let parsed: ApiWakeBody = if body.is_empty() {
@@ -1037,11 +1044,14 @@ pub fn route(root: &Path, method: &str, path: &str, body: &[u8]) -> Option<crate
                 }
             };
             let timeout_s = multiplet_config::get().sleep.rpc_timeout_s;
-            match request_wake_many(&sock, &work, &fleet.uid, parsed.vm.as_deref(), &parsed.vms, timeout_s) {
-                Ok(bytes) => Some((200, crate::handlers::headers(), bytes)),
-                Err(e) if e.kind() == kernel::Kind::Capacity => Some(wire_err(503, "capacity", &e.to_string())),
-                Err(e) => Some(wire_err(500, "wake_failed", &e.to_string())),
-            }
+            let work_c = work.clone();
+            fenced(Box::new(move || {
+                match request_wake_many(&sock, &work_c, &fleet.uid, parsed.vm.as_deref(), &parsed.vms, timeout_s) {
+                    Ok(bytes) => (200, crate::handlers::headers(), bytes),
+                    Err(e) if e.kind() == kernel::Kind::Capacity => wire_err(503, "capacity", &e.to_string()),
+                    Err(e) => wire_err(500, "wake_failed", &e.to_string()),
+                }
+            }))
         }
         "sleep" => {
             let parsed: ApiSleepBody = if body.is_empty() {
@@ -1053,10 +1063,13 @@ pub fn route(root: &Path, method: &str, path: &str, body: &[u8]) -> Option<crate
                 }
             };
             let timeout_s = multiplet_config::get().sleep.rpc_timeout_s;
-            match request_sleep(&sock, &work, &fleet.uid, parsed.vm.as_deref(), parsed.force, timeout_s) {
-                Ok(bytes) => Some((200, crate::handlers::headers(), bytes)),
-                Err(e) => Some(wire_err(409, "sleep_refused", &e.to_string())),
-            }
+            let work_c = work.clone();
+            fenced(Box::new(move || {
+                match request_sleep(&sock, &work_c, &fleet.uid, parsed.vm.as_deref(), parsed.force, timeout_s) {
+                    Ok(bytes) => (200, crate::handlers::headers(), bytes),
+                    Err(e) => wire_err(409, "sleep_refused", &e.to_string()),
+                }
+            }))
         }
         _ => None,
     }

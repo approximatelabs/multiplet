@@ -418,10 +418,48 @@ impl NodeEnv {
 
 impl nodecore::inspection::Controller for NodeEnv {
     fn list(&self) -> driver::errors::Result<Vec<(Value, driver::errors::Result<Value>)>> {
+        #[derive(serde::Deserialize)]
+        struct SnapBudget {
+            #[serde(default)]
+            budget: Option<SnapCeiling>,
+        }
+        #[derive(serde::Deserialize)]
+        struct SnapCeiling {
+            #[serde(default)]
+            ceiling_seconds: Option<f64>,
+        }
+        let ceiling_of = |doc: Option<&str>| -> Option<f64> {
+            serde_json::from_str::<SnapBudget>(doc?).ok()?.budget?.ceiling_seconds
+        };
         let views = self.views();
+        let meter = multiplet_meter::execution_meter::Meter::new();
+        let projection = multiplet_meter::execution_meter::projection(&self.store.root)
+            .ok()
+            .map(|p| p.snapshot());
         Ok(views.rows()?.into_iter().map(|row| {
             let key = serde_json::json!({"name": row.name, "phase": row.phase});
-            let entry = views.decode(row, true).map_err(driver::errors::Error::from).and_then(|mut fleet| {
+            let ceiling = ceiling_of(row.control_document.as_deref());
+            let entry = views.decode(row, false).map_err(driver::errors::Error::from).and_then(|mut fleet| {
+                if let Some(ref p) = projection {
+                    if let Ok(Some(measured)) = meter.view_in_projection(
+                        p, &self.store.root, &fleet.workspace, &fleet.name, &fleet.uid, ceiling,
+                    ) {
+                        let active = measured.billable_seconds;
+                        fleet.active_seconds = active;
+                        fleet.usage = Some(nodecore::fleet_view::Usage::Measured(measured));
+                        if fleet.lifetime_mode != "manual" {
+                            if let Some(secs) = fleet.spec["spec"].get("lifetime")
+                                .and_then(|l| l.get("seconds"))
+                                .and_then(Value::as_f64)
+                            {
+                                fleet.remaining_seconds = Some((secs - active).max(0.0));
+                            }
+                        }
+                        if let Some(ref mut funding) = fleet.funding {
+                            funding.remaining_seconds = (funding.ceiling_seconds - active).max(0.0);
+                        }
+                    }
+                }
                 let spec = fleet.spec.take();
                 nodecore::inspection::shown(self, values::of(&fleet).map_err(driver_err)?, &spec, &fleet.workspace, fleet.phase)
             });

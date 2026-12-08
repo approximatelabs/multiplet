@@ -441,7 +441,7 @@ pub fn hold(work: &Path, holder: &str) -> kernel::Result<Hold> {
         // `unheld` may have removed the file between its creation and the lock.
         let held = file.metadata().map_err(|e| kernel::Error::os(&e, Some(&path)))?;
         if fs::metadata(&path).is_ok_and(|m| m.ino() == held.ino() && m.dev() == held.dev()) {
-            return Ok(Hold { work: work.to_owned(), path, _file: kernel::fs::Locked::held(file) });
+            return Ok(Hold { work: work.to_owned(), path, file: Some(kernel::fs::Locked::held(file)) });
         }
     }
 }
@@ -560,11 +560,11 @@ pub fn next_due(state: &Path, kind: Kind) -> Option<f64> {
         .min_by(f64::total_cmp)
 }
 
-/// A holder of a fleet's mounts; dropping it lets go.
+/// A holder of a fleet's mounts; dropping it lets go and removes its hold file.
 pub struct Hold {
     work: PathBuf,
     path: PathBuf,
-    _file: kernel::fs::Locked,
+    file: Option<kernel::fs::Locked>,
 }
 
 impl Hold {
@@ -573,8 +573,19 @@ impl Hold {
     }
 }
 
+impl Drop for Hold {
+    fn drop(&mut self) {
+        // Release the flock first, then unlink this hold's unique file.
+        // Each hold uses a unique `<holder>-<pid>-<seq>` path, so no other live holder
+        // opens this path, and `unheld` ignores `NotFound`.
+        self.file.take();
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 /// Nobody but `except` (a hold being let go) holds the fleet's mounts: every other hold
-/// file can be locked exclusively, so no live process has it.
+/// file can be locked exclusively, so no live process has it. Sweeps all unlocked stale
+/// hold files even when another hold is still active.
 pub fn unheld(work: &Path, except: Option<&Path>) -> kernel::Result<bool> {
     let dir = work.join(HOLDS);
     let entries = match fs::read_dir(&dir) {
@@ -582,6 +593,7 @@ pub fn unheld(work: &Path, except: Option<&Path>) -> kernel::Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
         Err(e) => return Err(kernel::Error::os(&e, Some(&dir))),
     };
+    let mut held = false;
     for entry in entries.filter_map(|e| e.ok()) {
         let path = entry.path();
         if Some(path.as_path()) == except {
@@ -590,11 +602,11 @@ pub fn unheld(work: &Path, except: Option<&Path>) -> kernel::Result<bool> {
         let Ok(file) = File::open(&path) else { continue };
         match kernel::fs::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
             Ok(()) => remove(&path)?,
-            Err(e) if e.is_blocking() => return Ok(false),
+            Err(e) if e.is_blocking() => held = true,
             Err(e) => return Err(e),
         }
     }
-    Ok(true)
+    Ok(!held)
 }
 
 fn remove(path: &Path) -> kernel::Result<()> {
@@ -885,4 +897,32 @@ pub fn reconcile_all(state: &Path, projects: &Path, stopped_since: impl Fn(&Path
         scheduled += usize::from(fleet.read()?.jobs != before);
     }
     Ok(scheduled)
+}
+
+#[cfg(test)]
+mod hold_hygiene_tests {
+    use super::*;
+
+    #[test]
+    fn hold_drop_unlinks_and_unheld_sweeps_stale_files_even_while_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let h1 = hold(&work, "reader").unwrap();
+        let p1 = h1.path().to_path_buf();
+        assert!(p1.exists());
+        drop(h1);
+        assert!(!p1.exists(), "Hold::drop must unlink its hold file");
+
+        let active = hold(&work, "job").unwrap();
+        // Simulate stale unlocked files left by crashed processes.
+        let stale_a = work.join(HOLDS).join("reader-0-0");
+        let stale_z = work.join(HOLDS).join("zzz-reader-0-1");
+        fs::write(&stale_a, b"").unwrap();
+        fs::write(&stale_z, b"").unwrap();
+        assert!(!unheld(&work, None).unwrap(), "active hold still held");
+        assert!(!stale_a.exists() && !stale_z.exists(), "unheld must sweep all unlocked stale files even when another hold is active");
+        drop(active);
+        assert!(unheld(&work, None).unwrap());
+    }
 }

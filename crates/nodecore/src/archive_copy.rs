@@ -178,6 +178,24 @@ struct State {
 }
 static WORK: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 
+/// RAII guard ensuring `WORK.active` always releases `key` on error, early return, or panic.
+struct ActiveGuard(Key);
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        WORK.lock().unwrap_or_else(|p| p.into_inner()).active.remove(&self.0);
+    }
+}
+
+/// In-memory upload record state for batched atomic disk flushes during `run_upload`.
+const FLUSH_UNITS: usize = 64;
+const FLUSH_INTERVAL_S: f64 = 2.0;
+
+struct UploadState {
+    record: UploadRecord,
+    dirty: usize,
+    last_flush: f64,
+}
+
 fn base(root: &Path) -> Result<PathBuf> {
     let p = kernel::fs::normalize(root.join("archive-copies"));
     kernel::fs::mkdirs(&p)?;
@@ -219,27 +237,27 @@ pub fn seal_of(root: &Path, fleet: &str, source: u64, archive: &Path) -> Result<
         work.errors.remove(&key);
         work.active.insert(key.clone(), "sealing");
     }
-    let (archive, root, fleet_name, k) = (archive.to_path_buf(), root.to_path_buf(), fleet.to_owned(), key.clone());
+    let guard = ActiveGuard(key.clone());
+    let (archive, root, fleet_name, k) = (archive.to_path_buf(), root.to_path_buf(), fleet.to_owned(), key);
     let spawned = transfers::spawn(
         thread_name("archive-seal-", fleet),
         Box::new(move || {
+            let _guard = guard;
             let result = (|| {
                 let p = seal_path(&root, &fleet_name, source)?;
                 let sealed = Seal { sealed_at: Some(wall_time()), ..seal(&archive)? };
                 kernel::fs::atomic_json(&p, &serde_json::to_value(sealed)?)
             })();
-            let mut work = WORK.lock().unwrap();
             if let Err(e) = result {
+                let mut work = WORK.lock().unwrap_or_else(|p| p.into_inner());
                 // An I/O error is tried again later; a mismatch is final.
                 let retry = (e.kind == Kind::Io).then(|| wall_time() + multiplet_config::get().storage.seal_retry_s);
                 work.errors.insert(k.clone(), (e.to_string(), retry));
             }
-            work.active.remove(&k);
             Ok(())
         }),
     );
     if let Err(e) = spawned {
-        WORK.lock().unwrap().active.remove(&key);
         return Err(e.into());
     }
     Ok(None)
@@ -360,29 +378,30 @@ pub fn upload(root: &Path, fleet: &str, source: u64, archive: &Path, files: &[Up
         }
         state.active.insert(key.clone(), "uploading");
     }
-    let result = (|| {
-        let p = record_path(root, fleet, source)?;
-        let mut record: UploadRecord = read(&p).unwrap_or_default();
-        for unit in &units {
-            let entry = record.files.get(&unit.path);
-            if entry.is_none_or(|e| e.upload_id != unit.upload_id) || unit.n.is_none() {
-                record.files.insert(unit.path.clone(), FileUpload::new(unit.upload_id.as_deref()));
-            }
+    let guard = ActiveGuard(key);
+    let p = record_path(root, fleet, source)?;
+    let mut record: UploadRecord = read(&p).unwrap_or_default();
+    for unit in &units {
+        let entry = record.files.get(&unit.path);
+        if entry.is_none_or(|e| e.upload_id != unit.upload_id) || unit.n.is_none() {
+            record.files.insert(unit.path.clone(), FileUpload::new(unit.upload_id.as_deref()));
         }
-        record = UploadRecord { error: None, started_at: Some(wall_time()), finished_at: None, seconds: None, bytes: 0, rate_bps: rate, ..record };
-        kernel::fs::atomic_json(&p, &serde_json::to_value(&record)?)?;
-        let pace = rate.map(|r| pacer(r, monotonic)).transpose()?;
-        let (archive, k) = (archive.to_owned(), key.clone());
-        transfers::spawn(thread_name("archive-copy-", fleet), Box::new(move || Ok(run_upload(&p, &archive, &units, k, pace.as_deref())?)))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        WORK.lock().unwrap().active.remove(&key);
     }
-    result
+    record = UploadRecord { error: None, started_at: Some(wall_time()), finished_at: None, seconds: None, bytes: 0, rate_bps: rate, ..record };
+    kernel::fs::atomic_json(&p, &serde_json::to_value(&record)?)?;
+    let pace = rate.map(|r| pacer(r, monotonic)).transpose()?;
+    let archive = archive.to_owned();
+    transfers::spawn(
+        thread_name("archive-copy-", fleet),
+        Box::new(move || {
+            let _guard = guard;
+            Ok(run_upload(&p, &archive, &units, record, pace.as_deref())?)
+        }),
+    )?;
+    Ok(())
 }
 
-fn put_one(save: &Mutex<()>, path: &Path, archive: &Path, u: &Unit, pace: Option<&Pace>) -> Result<()> {
+fn put_one(save: &Mutex<UploadState>, path: &Path, archive: &Path, u: &Unit, pace: Option<&Pace>) -> Result<()> {
     let mut hash = Md5::new();
     let mut feed = |b: &[u8]| -> Result<()> {
         hash.update(b);
@@ -391,9 +410,8 @@ fn put_one(save: &Mutex<()>, path: &Path, archive: &Path, u: &Unit, pace: Option
     let mut paced = |n: usize| pace.map_or(Ok(()), |p| p(n));
     let etag = presigned::put_part(&u.url, &archive.join(&u.path), u.offset as i64, u.length as i64, 300.0, Some(&mut feed), Some(&mut paced))?;
     let md5 = format!("{:x}", hash.finalize());
-    let _guard = save.lock().unwrap();
-    let mut record: UploadRecord = read(path).unwrap_or_default();
-    let e = record.files.entry(u.path.clone()).or_insert_with(|| FileUpload::new(u.upload_id.as_deref()));
+    let mut st = save.lock().unwrap();
+    let e = st.record.files.entry(u.path.clone()).or_insert_with(|| FileUpload::new(u.upload_id.as_deref()));
     match u.n {
         None => {
             e.etag = Some(etag);
@@ -404,13 +422,20 @@ fn put_one(save: &Mutex<()>, path: &Path, archive: &Path, u: &Unit, pace: Option
             e.md5s.insert(n, md5);
         }
     }
-    record.bytes += u.length;
-    kernel::fs::atomic_json(path, &serde_json::to_value(&record)?)
+    st.record.bytes += u.length;
+    st.dirty += 1;
+    let now = monotonic();
+    if st.dirty >= FLUSH_UNITS || now - st.last_flush >= FLUSH_INTERVAL_S {
+        kernel::fs::atomic_json(path, &serde_json::to_value(&st.record)?)?;
+        st.dirty = 0;
+        st.last_flush = now;
+    }
+    Ok(())
 }
 
-fn run_upload(path: &Path, archive: &Path, units: &[Unit], key: Key, pace: Option<&Pace>) -> Result<()> {
-    let save = Mutex::new(());
+fn run_upload(path: &Path, archive: &Path, units: &[Unit], record: UploadRecord, pace: Option<&Pace>) -> Result<()> {
     let begun = monotonic();
+    let save = Mutex::new(UploadState { record, dirty: 0, last_flush: begun });
     let mut errors = vec![];
     let run = crate::pool::ordered(units, UPLOAD_WORKERS, |u| put_one(&save, path, archive, u, pace), |r| {
         if let Err(e) = r {
@@ -418,13 +443,11 @@ fn run_upload(path: &Path, archive: &Path, units: &[Unit], key: Key, pace: Optio
         }
     });
     {
-        let _guard = save.lock().unwrap();
-        let mut record: UploadRecord = read(path).unwrap_or_default();
-        record.error = errors.first().map(|msg| format!("{} failed: {msg}", errors.len()));
-        record.finished_at = Some(wall_time());
-        record.seconds = Some(((monotonic() - begun) * 1000.0).round() / 1000.0);
-        kernel::fs::atomic_json(path, &serde_json::to_value(&record)?)?;
+        let mut st = save.lock().unwrap();
+        st.record.error = errors.first().map(|msg| format!("{} failed: {msg}", errors.len()));
+        st.record.finished_at = Some(wall_time());
+        st.record.seconds = Some(((monotonic() - begun) * 1000.0).round() / 1000.0);
+        kernel::fs::atomic_json(path, &serde_json::to_value(&st.record)?)?;
     }
-    WORK.lock().unwrap().active.remove(&key);
     run
 }
