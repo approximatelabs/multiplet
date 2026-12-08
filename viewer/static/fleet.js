@@ -216,17 +216,14 @@ function fleet(main, _parts, params) {
   function drawTexture(x, tA, tB, r0, r1) {
     const span = Math.max(1, Math.min(F.D, tB) - Math.max(0, tA)), level = F.levelFor(span, W - GUTTER);
     F.needTexture(level, r0, r1, redraw);
-    // One rule for how bright a busy row is, continuous in the row height, so zooming never
-    // jumps between texture and row rendering.
-    // Coverage: the whole row up to 2 px rows, narrowing to half of it by 4 px (the bar the
-    // one-line-per-agent drawing continues from). Brightness: the full tone up to 1 px rows (the
-    // whole-fleet view), easing to half by 3 px (what the lines average). The alpha makes up
-    // the difference between the two.
+    // Smooth, monotonic transition as rows grow from 1 px to 6+ px: keep bar opacity
+    // steady (avoid dimming at 3 px and snapping back up at 4 px) while gaps open gently
+    // between rows so zooming between texture and row rendering never pops.
     const rH = view.rowH, mid = midOf(), TD = F.TD;
-    const cover = rH <= 2 ? 1 : rH >= 4 ? 0.5 : 1 - 0.25 * (rH - 2);
-    const bright = rH <= 1 ? 1 : rH >= 3 ? 0.5 : 1 - 0.25 * (rH - 1);
-    const hh = rH >= 4 ? Math.min(rH * 0.5, 10) : rH * cover;
-    x.globalAlpha = Math.min(1, bright / cover);
+    const gapT = Math.max(0, Math.min(1, (rH - 2) / 4));
+    const cover = 1 - 0.5 * gapT;
+    const hh = rH >= 6 ? Math.min(rH * 0.42, 8) : rH * cover;
+    x.globalAlpha = 1;
     x.imageSmoothingEnabled = true;
     for (const L of F.levels) {
       if (L > level) break;
@@ -244,29 +241,25 @@ function fleet(main, _parts, params) {
 
   function drawRows(x, tA, tB, r0, r1, c0, c1, labels) {
     const rH = view.rowH, mid = rH / 2;
-    const heavy = Math.max(1, Math.min(4, rH * 0.32));
+    const heavy = Math.max(1, Math.min(4, rH * 0.36));
     const text = rH >= TEXT_ROW && c1 - c0 < TEXT_CHUNKS;
     x.font = "11px 'IBM Plex Mono', monospace"; x.textBaseline = "middle";
     const tickH = Math.max(2, Math.min(10, rH * 0.7)), recent = recentSpan();
+    // Smoothly ramp row luminance, tool tone, and center guide hairlines from the texture's
+    // muted values at compact rows (<= 6 px) up to full detail as rows open up, avoiding any
+    // hard visual jump when switching from texture to per-row drawing.
+    const rowFade = Math.max(0, Math.min(1, (rH - 5) / 13));
+    const hairAlpha = rH > 7 ? Math.min(1, (rH - 7) / 11) * 0.09 : 0;
+    const hairC = hairAlpha > 0 ? `rgba(232,233,214,${hairAlpha.toFixed(3)})` : null;
+    const thin = Math.max(1, Math.round(heavy * 0.4)), toolH = rH >= 12 ? Math.max(1, heavy * 0.75) : heavy;
+    const lum = 0.38 + 0.62 * rowFade;
+    const decodeC = `rgba(232,233,214,${lum.toFixed(2)})`, waitC = `rgba(232,233,214,${(0.14 + 0.24 * lum).toFixed(2)})`,
+      modelC = `rgba(232,233,214,${(0.7 * lum).toFixed(2)})`,
+      toolC = rowFade >= 0.99 ? ST.tool : `rgba(88,160,134,${(0.58 + 0.42 * rowFade).toFixed(2)})`;
     for (let r = r0; r <= r1; r++) {
       const a = F.order[r], y = yOf(r), cy = y + (rH >= TEXT_ROW ? 13 : mid);
       if (r === view.row) { x.fillStyle = "rgba(232,233,214,0.035)"; x.fillRect(GUTTER, y, W - GUTTER, rH); }
-      if (rH >= 6) { x.fillStyle = P.hair; x.fillRect(GUTTER, Math.round(cy), W - GUTTER, 1); }
-      // the line, in the four states: a call is queued (a thin dim white line, first) then
-      // decoding (the heavy white bar); a legacy map without the split (or a
-      // call whose queue is unknown) draws the call as one model bar. After a call, the tools
-      // it asked for (the actions with its seq: a tool starts within milliseconds of its call's
-      // end, either side), mint, each from its start for as long as it ran where the tile has
-      // durations (events.d, from Affordance's trace), the agent's own wait a faint dotted line;
-      // without durations (no trace) the first tool fills the gap. What is left is overhead
-      // and stays empty.
-      // Rows packed close: the white dims so the screen's average stays near the texture's
-      // (2 px to 8 px rows of full white bars were a glaring striped sheet); full white once
-      // a bar is a small part of its row. Tools keep their colour: they are what the eye seeks.
-      const thin = Math.max(1, Math.round(heavy * 0.4)), toolH = rH >= 12 ? Math.max(1, heavy * 0.75) : heavy;
-      const lum = Math.min(1, Math.max(0.45, 0.2 * rH / heavy));
-      const decodeC = `rgba(232,233,214,${lum.toFixed(2)})`, waitC = `rgba(232,233,214,${(0.16 + 0.26 * lum).toFixed(2)})`,
-        modelC = `rgba(232,233,214,${(0.7 * lum).toFixed(2)})`;
+      if (hairC) { x.fillStyle = hairC; x.fillRect(GUTTER, Math.round(cy), W - GUTTER, 1); }
       const span = (kind, t0, t1) => {
         const g0 = Math.max(GUTTER - 2, xOf(t0)), g1 = Math.min(W + 2, xOf(t1));
         if (g1 < GUTTER || g0 > W) return;
@@ -277,7 +270,7 @@ function fleet(main, _parts, params) {
           for (let gx = g0; gx < g1; gx += 4) x.fillRect(gx, cy - thin / 2, Math.min(1.5, g1 - gx), thin);
           return;
         }
-        x.fillStyle = ST.tool;
+        x.fillStyle = toolC;
         x.fillRect(g0, cy - toolH / 2, Math.max(1, g1 - g0), toolH);
       };
       for (let c = c0; c <= c1; c++) {
@@ -331,8 +324,14 @@ function fleet(main, _parts, params) {
           // a tool whose run is drawn (its duration, from the trace) needs no start tick: its span starts there
           if (d.ed && d.ed[j] >= 0 && GAP.has(k) && k !== "talk" && k !== "post" && k !== "plan") { if (labels && rH < TEXT_ROW) { place(ex); prev = [ex, k, d, j]; } continue; }
           x.fillStyle = TICK[k] || P.faint;
-          // rows too short for shapes: a mark exactly one row tall, never spilling onto adjacent rows
-          if (rH < 8) { if (k !== "think") x.fillRect(Math.round(ex), y, rH < 3 ? 1 : 1.5, Math.max(1, rH)); continue; }
+          // rows too short for shapes: a centered bar that matches the row track height
+          if (rH < 8) {
+            if (k !== "think") {
+              const mh = Math.max(1, Math.min(rH * 0.65, heavy + 1));
+              x.fillRect(Math.round(ex), cy - mh / 2, rH < 3 ? 1 : 1.5, mh);
+            }
+            continue;
+          }
           if (k === "post") { // to a channel: an open ring with a bar across the line
             const rr = Math.min(4.5, Math.max(2, rH * 0.3));
             x.strokeStyle = P.signal; x.lineWidth = 1.3; x.beginPath(); x.arc(ex, cy, rr, 0, 7); x.stroke();
@@ -365,7 +364,13 @@ function fleet(main, _parts, params) {
     for (let c = c0; c <= c1; c++) {
       const d = F.slice(a, c); if (!d) continue;
       const calls = F.transcript(a, c, redraw);
-      if (!calls) { if (d.cs.length) { x.fillStyle = P.dim; x.fillText("loading transcript…", Math.max(GUTTER, xOf(d.cs[0])) + 12, y + 34); } continue; }
+      if (!calls || typeof calls === "string") {
+        if (d.cs.length) {
+          x.fillStyle = P.dim;
+          x.fillText(typeof calls === "string" ? calls : "loading transcript…", Math.max(GUTTER, xOf(d.cs[0])) + 12, y + 34);
+        }
+        continue;
+      }
       const st = d.cs;
       for (let i = Math.max(0, bsearch(st, tA) - 1); i < st.length && st[i] <= tB; i++) {
         const body = calls.get(d.s[i]); if (!body) continue;
@@ -458,7 +463,11 @@ function fleet(main, _parts, params) {
     }
     if (k > LINE_STROKES) { drawLineDensity(x, Ld, k); return; }
     const ts = Ld.t, dots = rH >= 16 && view.pxs >= 2, ends = dots ? [] : null;  // lines first; the interchange dots only up close (rows >= 16 px, 1 px <= 0.5 s)
-    x.strokeStyle = "rgba(255,138,31,0.75)"; x.lineWidth = rH >= 8 ? 1.5 : 1;
+    // Tone down stroke opacity when thousands of message lines are on screen so crossing
+    // LINE_STROKES from the density image never flashes abruptly brighter.
+    const crowd = Math.max(0, Math.min(1, (k - 400) / (LINE_STROKES - 400)));
+    const lineAlpha = 0.75 - 0.42 * crowd;
+    x.strokeStyle = `rgba(255,138,31,${lineAlpha.toFixed(2)})`; x.lineWidth = rH >= 8 ? 1.5 : 1;
     x.beginPath();
     for (let j = 0; j < k; j++) {
       const i = onScreen[j], ya = TOP + rowOf[as[i]] * rH + mid, yb = TOP + rowOf[bs[i]] * rH + mid;
@@ -1058,7 +1067,7 @@ const mix = parts => {  // [[tone, share], ...] over the background
   for (const [tone, f] of parts) { const k = Math.max(0, Math.min(left, f)); left -= k; for (let i = 0; i < 3; i++) c[i] += tone[i] * k; }
   return c.map((v, i) => v + TONE.bg[i] * left);
 };
-const MARK = { error: rgba(255, 59, 47), message: rgba(255, 138, 31), command: rgba(232, 233, 214), write: rgba(159, 211, 188) };
+const MARK = { error: rgba(255, 59, 47), message: rgba(255, 138, 31), command: rgba(162, 165, 152), write: rgba(159, 211, 188) };
 // A write tints its cell instead of painting it outright so dense writes do not flood the
 // texture when zoomed out from one-line-per-agent rows (where writes are small markers).
 const WRITE_TINT = 0.3;
@@ -1266,10 +1275,16 @@ function fleetData() {
       const [c0, c1, want] = key.split(":").map(Number), per = Math.max(1, Math.floor(200 / (c1 - c0 + 1)));
       for (let i = 0; i < blocks.length; i += per) {
         const part = blocks.slice(i, i + per);
-        fetch(`${API}map/tiles?blocks=${part.join(",")}&c0=${c0}&c1=${c1}${want === 2 ? "&labels=1" : ""}`).then(r => r.json()).then(body => {
+        fetch(`${API}map/tiles?blocks=${part.join(",")}&c0=${c0}&c1=${c1}${want === 2 ? "&labels=1" : ""}`).then(r => {
+          if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status, retryAfter: +(r.headers.get("Retry-After") || 0) });
+          return r.json();
+        }).then(body => {
           for (const t of body.tiles) store(t);
           ready();
-        }).catch(() => { for (const b of part) for (let c = c0; c <= c1; c++) loading.delete(tkey(b, c)); });
+        }).catch(e => {
+          const delay = e && (e.status === 503 || e.status === 429) ? Math.max(1500, (e.retryAfter || 3) * 1000) : 1000;
+          setTimeout(() => { for (const b of part) for (let c = c0; c <= c1; c++) loading.delete(tkey(b, c)); ready(); }, delay);
+        });
       }
     }
   }
@@ -1299,12 +1314,15 @@ function fleetData() {
     const b = Math.floor(a / M.block), k = tkey(b, c);
     if ((loading.get(k) || 0) >= 2) return null;
     loading.set(k, 2);
-    fetch(`${API}map/tiles?blocks=${b}&c0=${c}&c1=${c}&labels=1`).then(r => r.json()).then(body => {
+    fetch(`${API}map/tiles?blocks=${b}&c0=${c}&c1=${c}&labels=1`).then(r => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    }).then(body => {
       const t = body.tiles[0], old = tiles.get(k);
       if (old) { loading.delete(k); old.labels = true; old.agents.forEach((g, m) => { if (g !== EMPTY) g.labels = t.labels[m] || []; }); }
       else store(t);
       ready();
-    });
+    }).catch(() => { setTimeout(() => { loading.delete(k); ready(); }, 2000); });
     return null;
   };
   // the start of an agent's first call after chunk c, if that tile is here
@@ -1374,7 +1392,7 @@ function fleetData() {
   F.loadLines(() => F.redraw());
 
   // ---- transcripts for deep zoom: per agent and chunk, coloured blocks of text per call ----
-  const texts = new Map(), textsStale = new Set();
+  const texts = new Map(), textsStale = new Set(), textsRetry = new Map();
   F.transcript = (a, c, ready) => {
     const k = a + ":" + c;
     if (!texts.has(k) || (textsStale.has(k) && !textsLoading.has(k))) {
@@ -1384,9 +1402,26 @@ function fleetData() {
       api(`map/transcript?agent=${encodeURIComponent(F.ids[a])}&t0=${t0}&t1=${t1}&brief=1`).then(calls => {
         const out = new Map();
         calls.forEach((call, i) => { if (call.at - RUN.run.t0 < t1) out.set(call.seq, blocks(call, calls[i + 1])); });
-        texts.set(k, out); textsLoading.delete(k);
+        texts.set(k, out); textsLoading.delete(k); textsRetry.delete(k);
         while (texts.size > 64) texts.delete(texts.keys().next().value);
         ready();
+      }).catch(e => {
+        textsLoading.delete(k);
+        const retryable = e && (e.status === 0 || e.status === 429 || e.status === 502 || e.status === 503 || e.status === 504);
+        if (retryable) {
+          const tries = (textsRetry.get(k) || 0) + 1;
+          textsRetry.set(k, tries);
+          const waitMs = Math.min(15000, Math.max(2000, (e.retryAfter || 3) * 1000));
+          texts.set(k, e.status === 503 ? "loading run index from archive…" : "retrying transcript…");
+          ready();
+          setTimeout(() => {
+            if (typeof texts.get(k) === "string") texts.delete(k);
+            ready();
+          }, waitMs);
+        } else {
+          texts.set(k, `transcript unavailable (${(e && e.message) || "error"})`);
+          ready();
+        }
       });
     }
     return texts.get(k);
