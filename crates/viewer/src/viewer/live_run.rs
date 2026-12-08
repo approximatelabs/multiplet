@@ -151,6 +151,7 @@ struct Tailer {
     outbox: (u64, Vec<u8>, Option<u64>),
     last_full: f64,
     agents_listed: Option<i128>,
+    observed_at: Option<f64>,
     tokenizers: HashMap<String, Option<Arc<Tokenizer>>>,
     /// Each agent's next call to index and the scan of the one before it.
     indexing: HashMap<String, (i128, Option<(String, capture_index::Scan)>)>,
@@ -165,7 +166,6 @@ pub struct Inner {
     pub states: String,
     pub prices: HashMap<String, calls::Prices>,
     observed: (f64, HashMap<String, char>),
-    observed_at: Option<f64>,
     metric_count: usize,
     pub error: Option<String>,
 }
@@ -277,7 +277,7 @@ impl LiveRun {
             root, tree, log: log.unwrap_or_else(|| Box::new(|_| {})), poll_seconds: poll.unwrap_or(POLL), tokenizer_dirs,
             lock: Mutex::new(Inner { map: None, store: MetricStore::default(), shared: HashMap::new(),
                 progress: Some(Progress::default()), states: String::new(), prices: HashMap::new(),
-                observed: (0.0, HashMap::new()), observed_at: None, metric_count: 0, error: None }),
+                observed: (0.0, HashMap::new()), metric_count: 0, error: None }),
             published: Mutex::new(Published { summary_wanted: f64::NEG_INFINITY, ..Default::default() }), changed: Condvar::new(),
             stopping: AtomicBool::new(false), wake: (Mutex::new(false), Condvar::new()), read_at: Mutex::new(mono()),
             thread: Mutex::new(None), records: Mutex::new(IndexMap::new()), tailer: Mutex::new(Tailer::default()),
@@ -364,10 +364,11 @@ impl LiveRun {
         if let Err(e) = self.catch_up_with(tailer) {
             let message = format!("catching up: {e}");
             (self.log)(&message);
+            let run_rec = self.run_record();
             let mut inner = self.inner();
             inner.error = Some(message);
             if inner.map.is_none() {
-                inner.map = Some(MapBuilder::live(&[], now_s(), self.run_record(), vec![]));
+                inner.map = Some(MapBuilder::live(&[], now_s(), run_rec, vec![]));
             }
             inner.progress = None;
             self.publish(&mut inner, tailer, true);
@@ -778,16 +779,16 @@ impl LiveRun {
         Ok(out)
     }
 
-    /// ``_outbox``: new metric entries of the fleet outbox.
-    fn outbox(&self, inner: &mut Inner, tailer: &mut Tailer) -> usize {
+    /// Read newly appended bytes of the fleet outbox (without holding `self.lock`).
+    fn read_outbox(&self, tailer: &mut Tailer) -> Option<Vec<u8>> {
         let path = self.root.join(crate::viewer::metrics::LOG);
-        let Ok(info) = std::fs::symlink_metadata(&path) else { return 0 };
-        if !info.file_type().is_file() { return 0; }
+        let info = std::fs::symlink_metadata(&path).ok()?;
+        if !info.file_type().is_file() { return None; }
         let state = &mut tailer.outbox;
         if Some(info.ino()) != state.2 || info.len() < state.0 {
             *state = (0, vec![], Some(info.ino()));
         }
-        if info.len() == state.0 { return 0; }
+        if info.len() == state.0 { return None; }
         let data = (|| -> std::io::Result<Vec<u8>> {
             use std::os::unix::fs::OpenOptionsExt;
             let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
@@ -796,12 +797,17 @@ impl LiveRun {
             f.take(info.len() - state.0).read_to_end(&mut d)?;
             Ok(d)
         })();
-        let Ok(data) = data else { return 0 };
+        let Ok(data) = data else { return None };
         state.0 += data.len() as u64;
-        let mut buf = std::mem::take(&mut state.1);
+        Some(data)
+    }
+
+    /// Apply new metric bytes of the fleet outbox under `self.lock`.
+    fn apply_outbox(inner: &mut Inner, tailer: &mut Tailer, data: Vec<u8>) -> usize {
+        let mut buf = std::mem::take(&mut tailer.outbox.1);
         buf.extend_from_slice(&data);
         let mut lines: Vec<&[u8]> = buf.split(|b| *b == b'\n').collect();
-        state.1 = lines.pop().unwrap_or(&[]).to_vec();
+        tailer.outbox.1 = lines.pop().unwrap_or(&[]).to_vec();
         let mut added = 0;
         for raw in lines {
             let before = inner.store.len();
@@ -814,18 +820,23 @@ impl LiveRun {
         added
     }
 
-    fn observed(&self, inner: &mut Inner) {
+    /// Read ``agents/observed.json`` when its mtime changed (without holding `self.lock`).
+    fn read_observed(&self, tailer: &mut Tailer) -> Option<(f64, HashMap<String, char>)> {
         /// ``agents/observed.json``: when the harness last looked, and each agent's state then.
         #[derive(Deserialize, Default)] #[serde(default)] struct Observed { at: Option<f64>, agents: Vec<Agent> }
         #[derive(Deserialize, Default)] #[serde(default)] struct Agent { id: Option<String>, state: Option<String> }
         let path = self.root.join("agents/observed.json");
-        let Ok(m) = std::fs::metadata(&path) else { return };
+        let m = std::fs::metadata(&path).ok()?;
         let mtime = m.mtime() as f64 + m.mtime_nsec() as f64 / 1e9;
-        if Some(mtime) != inner.observed_at {
-            let data: Observed = read_json(&path).unwrap_or_default();
-            inner.observed_at = Some(mtime);
-            inner.observed = (data.at.filter(|a| *a != 0.0).unwrap_or(mtime), data.agents.into_iter().filter_map(|a| Some((a.id?, observed_state(a.state.as_deref().unwrap_or_default())))).collect());
+        if Some(mtime) == tailer.observed_at {
+            return None;
         }
+        let data: Observed = read_json(&path).unwrap_or_default();
+        tailer.observed_at = Some(mtime);
+        Some((
+            data.at.filter(|a| *a != 0.0).unwrap_or(mtime),
+            data.agents.into_iter().filter_map(|a| Some((a.id?, observed_state(a.state.as_deref().unwrap_or_default())))).collect(),
+        ))
     }
 
     // ---------- passes ----------
@@ -865,10 +876,17 @@ impl LiveRun {
         } else {
             first.iter().copied().fold(f64::INFINITY, f64::min)
         };
-        let written = self.walk_volumes(tailer, true)?;
+        let written = match self.walk_volumes(tailer, true) {
+            Ok(w) => w,
+            Err(e) => {
+                (self.log)(&format!("live volumes: {e}"));
+                vec![]
+            }
+        };
         let mut queue: Vec<(f64, String, String)> = listings.iter().flat_map(|(aid, l)| l.iter()
             .flat_map(move |(requests, _)| requests.iter().map(move |(stem, mtime)| (*mtime, aid.clone(), stem.clone())))).collect();
         queue.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let agents_listed = self.agents_mtime();
         {
             let mut inner = self.inner();
             inner.prices = prices;
@@ -881,7 +899,7 @@ impl LiveRun {
             }
             inner.map = Some(map);
             Self::ensure_tails(&mut inner, tailer);
-            tailer.agents_listed = self.agents_mtime();
+            tailer.agents_listed = agents_listed;
             inner.progress = Some(Progress { done: 0, total: queue.len(), stage: Some(Stage::Calls) });
             self.publish(&mut inner, tailer, true);
         }
@@ -948,31 +966,40 @@ impl LiveRun {
                 published = mono();
             }
         }
-        let mut inner = self.inner();
-        {
-            let map = inner.map.as_mut().unwrap();
-            for (path, size, mtime, _, writer) in std::mem::take(&mut map.written) {
-                map.write(&path, size, mtime, Some(writer.map(|w| w as i64).unwrap_or(-1)));
+        let outbox_data = self.read_outbox(tailer);
+        let observed = self.read_observed(tailer);
+        let phase = self.run_record().phase;
+        let n = {
+            let mut inner = self.inner();
+            {
+                let map = inner.map.as_mut().unwrap();
+                for (path, size, mtime, _, writer) in std::mem::take(&mut map.written) {
+                    map.write(&path, size, mtime, Some(writer.map(|w| w as i64).unwrap_or(-1)));
+                }
+                map.clear_names();
             }
-            map.clear_names();
-        }
-        let inner = &mut *inner;
-        self.outbox(inner, tailer);
-        self.observed(inner);
-        self.phase(inner, tailer);
-        tailer.last_full = mono();
-        inner.progress = None;
-        self.publish(inner, tailer, true);
-        let n = inner.map.as_ref().map(|m| m.by.len()).unwrap_or(0);
+            let inner = &mut *inner;
+            if let Some(data) = outbox_data {
+                Self::apply_outbox(inner, tailer, data);
+            }
+            if let Some(obs) = observed {
+                inner.observed = obs;
+            }
+            Self::apply_phase(inner, tailer, phase);
+            tailer.last_full = mono();
+            inner.progress = None;
+            self.publish(inner, tailer, true);
+            inner.map.as_ref().map(|m| m.by.len()).unwrap_or(0)
+        };
         (self.log)(&format!("live: caught up on {}: {} captures, {n} agents",
                             self.root.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), queue.len()));
         Ok(())
     }
 
     /// Now frozen just after the last activity while the fleet is not running.
-    fn phase(&self, inner: &mut Inner, tailer: &Tailer) {
+    fn apply_phase(inner: &mut Inner, tailer: &Tailer, phase: Option<String>) {
         let live = inner.map.as_mut().unwrap().live.as_mut().unwrap();
-        live.run.phase = self.run_record().phase;
+        live.run.phase = phase;
         if live.run.phase.as_deref().is_some_and(|p| STOPPED.contains(&p)) {
             let last = tailer.tails.values().filter_map(|t| t.last.filter(|l| *l != 0.0)).fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))));
             live.frozen = Some(last.unwrap_or(live.t0) + 30.0);
@@ -1019,21 +1046,35 @@ impl LiveRun {
         // the calls and messages first: a page waiting for a change is answered before the
         // volumes are walked (through the host service, the longest part of a pass)
         self.publish(&mut self.inner(), tailer, false);
-        let written = self.walk_volumes(tailer, full)?;
+        let written = match self.walk_volumes(tailer, full) {
+            Ok(w) => w,
+            Err(e) => {
+                (self.log)(&format!("live volumes: {e}"));
+                vec![]
+            }
+        };
+        let outbox_data = self.read_outbox(tailer);
+        let observed = self.read_observed(tailer);
+        let phase = full.then(|| self.run_record().phase);
         {
             let mut inner = self.inner();
             let inner = &mut *inner;
-        for (path, size, mtime) in written {
-            inner.map.as_mut().unwrap().write(&path, size, mtime, None);
-        }
-        self.outbox(inner, tailer);
-        self.observed(inner);
-        if full {
-            tailer.last_full = now_mono;
-            inner.map.as_mut().unwrap().forget_words(now);
-            self.phase(inner, tailer);
-        }
-            self.publish(inner, tailer, false);
+            let cleared_error = inner.error.take().is_some();
+            for (path, size, mtime) in written {
+                inner.map.as_mut().unwrap().write(&path, size, mtime, None);
+            }
+            if let Some(data) = outbox_data {
+                Self::apply_outbox(inner, tailer, data);
+            }
+            if let Some(obs) = observed {
+                inner.observed = obs;
+            }
+            if let Some(phase) = phase {
+                tailer.last_full = now_mono;
+                inner.map.as_mut().unwrap().forget_words(now);
+                Self::apply_phase(inner, tailer, phase);
+            }
+            self.publish(inner, tailer, cleared_error);
         }
         self.index_calls(tailer, (multiplet_config::get().viewer.live_index_budget_mib << 20) as i64);
         Ok(())
@@ -1643,5 +1684,61 @@ mod tests {
         let record = serde_json::to_value(&calls[0]).unwrap();
         let request = record["source"]["request"].as_str().unwrap();
         assert!(request.starts_with("requests/i-team.b_5f1/"), "{request}");
+    }
+
+    #[test]
+    fn walk_volumes_error_degrades_gracefully_and_step_clears_error() {
+        struct FailingVolumesTree {
+            inner: multiplet_kernel::filetree::LocalTree,
+        }
+        impl FileTree for FailingVolumesTree {
+            fn stat(&self, parts: &[String]) -> Result<multiplet_kernel::filetree::Stat> {
+                self.inner.stat(parts)
+            }
+            fn listing(
+                &self,
+                dirs: &[(Vec<String>, Option<i64>)],
+                after: Option<&str>,
+                limit: Option<usize>,
+            ) -> Result<Vec<Result<Option<multiplet_kernel::filetree::Listing>>>> {
+                if dirs.iter().any(|(p, _)| p.first().map(String::as_str) == Some("volumes")) {
+                    return Err(Error::other("simulated volume listing failure"));
+                }
+                self.inner.listing(dirs, after, limit)
+            }
+            fn open(&self, paths: &[Vec<String>]) -> Result<Vec<Result<Arc<std::os::fd::OwnedFd>>>> {
+                self.inner.open(paths)
+            }
+            fn open_file(&self, parts: &[String]) -> Result<Arc<std::os::fd::OwnedFd>> {
+                self.inner.open_file(parts)
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("agents/a0")).unwrap();
+        std::fs::write(root.join("agents/a0/agent.json"), r#"{"id":"a0","props":{"home_vm":null}}"#).unwrap();
+        let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let logs_cb = Arc::clone(&logs);
+        let tree = Box::new(FailingVolumesTree {
+            inner: multiplet_kernel::filetree::LocalTree { root: root.to_path_buf() },
+        });
+        let run = LiveRun::new(
+            root,
+            vec![],
+            Some(Box::new(move |m: &str| logs_cb.lock().unwrap().push(m.to_owned()))),
+            None,
+            Some(tree),
+        )
+        .unwrap();
+
+        run.catch_up().unwrap();
+        assert!(run.has_map());
+        assert!(logs.lock().unwrap().iter().any(|m| m.contains("live volumes:")));
+
+        // Simulate a prior error, then verify a successful step clears it even with volume errors.
+        run.inner().error = Some("transient failure".into());
+        run.step().unwrap();
+        assert!(run.inner().error.is_none());
     }
 }

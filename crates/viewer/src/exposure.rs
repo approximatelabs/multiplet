@@ -61,6 +61,21 @@ pub struct GuardConfig {
     pub addresses: Vec<String>,
 }
 
+/// Encode raw bytes as `\xNN` escapes for a non-Unicode `regex::bytes::Regex`.
+fn escape_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 4);
+    for &b in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "\\x{b:02x}");
+    }
+    out
+}
+
+/// Convert a string to its Latin-1 byte representation when every char fits in `u8`.
+fn latin1_bytes(s: &str) -> Option<Vec<u8>> {
+    s.chars().map(|c| u8::try_from(c as u32).ok()).collect()
+}
+
 /// The internal addresses (exact strings, plus TAILNET).
 pub struct Guard {
     /// Text: Unicode word characters (`\w`).
@@ -68,6 +83,10 @@ pub struct Guard {
     /// Bytes, read one byte per character (latin-1): ASCII word characters.
     bytes: fancy_regex::Regex,
     literals: Vec<String>,
+    /// Zero-allocation byte-slice literal prefilter for `check_bytes` / `find_bytes`.
+    bytes_prefilter: regex::bytes::Regex,
+    /// Zero-allocation byte-slice candidate matcher (terms + TAILNET) for `check_bytes` / `find_bytes`.
+    bytes_candidates: regex::bytes::Regex,
     /// The addresses alone, without the boundary checks: candidates found without
     /// backtracking. The full pattern then runs only on a short slice around each one; on
     /// a whole window (tens of KB) its lookarounds exceeded fancy_regex's backtracking
@@ -96,7 +115,24 @@ impl Guard {
                 literals.push(head);
             }
         }
-        Ok(Guard { text, bytes, literals, candidates, longest })
+        let bytes_prefilter_pat = literals
+            .iter()
+            .filter_map(|l| latin1_bytes(l))
+            .map(|b| escape_bytes(&b))
+            .collect::<Vec<_>>()
+            .join("|");
+        let bytes_prefilter = regex::bytes::Regex::new(&format!("(?-u:(?:{bytes_prefilter_pat}))"))
+            .map_err(|e| Error::invalid(e.to_string()))?;
+        let bytes_alternation = terms
+            .iter()
+            .filter_map(|t| latin1_bytes(t))
+            .map(|b| escape_bytes(&b))
+            .chain(TAILNET.iter().map(|t| t.to_string()))
+            .collect::<Vec<_>>()
+            .join("|");
+        let bytes_candidates = regex::bytes::Regex::new(&format!("(?-u:(?:{bytes_alternation}))"))
+            .map_err(|e| Error::invalid(e.to_string()))?;
+        Ok(Guard { text, bytes, literals, bytes_prefilter, bytes_candidates, candidates, longest })
     }
 
     pub fn from_config(config: GuardConfig) -> Result<Guard> {
@@ -108,14 +144,25 @@ impl Guard {
     }
 
     pub fn check_bytes(&self, bytes: &[u8], source: &str) -> Result<()> {
+        if !self.bytes_prefilter.is_match(bytes) || !self.bytes_candidates.is_match(bytes) {
+            return Ok(());
+        }
+        if bytes.is_ascii() {
+            let window = std::str::from_utf8(bytes).expect("ascii is valid utf-8");
+            return self.check_matched(window, &self.bytes, source);
+        }
         let window: String = bytes.iter().copied().map(char::from).collect();
-        self.check(&window, &self.bytes, source)
+        self.check_matched(&window, &self.bytes, source)
     }
 
     fn check(&self, window: &str, pattern: &fancy_regex::Regex, source: &str) -> Result<()> {
         if !self.literals.iter().any(|l| window.contains(l.as_str())) {
             return Ok(());
         }
+        self.check_matched(window, pattern, source)
+    }
+
+    fn check_matched(&self, window: &str, pattern: &fancy_regex::Regex, source: &str) -> Result<()> {
         match self.matches(window, pattern) {
             Ok(true) => Err(internal_address(source)),
             Ok(false) => Ok(()),
@@ -177,10 +224,10 @@ impl Guard {
     /// ``_find(window, start, limit, source)`` over bytes: a match from ``start`` (the byte
     /// before it is context only) that ends by ``limit``.
     fn find_bytes(&self, window: &[u8], start: usize, limit: usize, source: &str) -> Result<()> {
-        let text: String = window.iter().map(|&c| c as char).collect();
-        if !self.literals.iter().any(|l| text.contains(l.as_str())) {
+        if !self.bytes_prefilter.is_match(window) || !self.bytes_candidates.is_match(window) {
             return Ok(());
         }
+        let text: String = window.iter().map(|&c| c as char).collect();
         // Positions: each byte is one char of the latin-1 text; translate to UTF-8 offsets.
         let offsets: Vec<usize> = text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len())).collect();
         let mut at = offsets[start.min(offsets.len() - 1)];
@@ -302,5 +349,37 @@ mod tests {
 
         let only_addresses: GuardConfig = serde_json::from_str(r#"{"addresses":["10.0.0.2"]}"#).unwrap();
         assert!(Guard::from_config(only_addresses).unwrap().check_text("10.0.0.2", "t").is_err());
+    }
+
+    #[test]
+    fn check_bytes_prefilter_matches_latin1_semantics_across_binary_and_non_ascii() {
+        let g = Guard::new(vec![
+            "10.0.0.1".to_string(),
+            "box.internal".to_string(),
+            "café.local".to_string(),
+            "日本語.local".to_string(),
+        ])
+        .unwrap();
+        let cases: &[&[u8]] = &[
+            b"",
+            b"\x00\xff\xfe\x80\x81\x82binary texture payload\xff\x00",
+            b"{\"active_seconds\":100.5,\"name\":\"r\xc3\xa9sum\xc3\xa9\"}",
+            b"\xff10.0.0.1\xff",
+            b"\xff10.0.0.15\xff",
+            b"x FD7A:115C:A1E0::1 y",
+            b"x fd7a:115c:a1e0::1 y",
+            b"\x80 100.64.0.1 \x80",
+            b"\x80 100.63.0.1 \x80",
+            b"prefix caf\xe9.local suffix",
+            "prefix café.local suffix".as_bytes(),
+            "prefix 日本語.local suffix".as_bytes(),
+        ];
+        for bytes in cases {
+            let latin: String = bytes.iter().copied().map(char::from).collect();
+            let expected = g.matches(&latin, &g.bytes).unwrap();
+            assert_eq!(g.check_bytes(bytes, "t").is_err(), expected, "check_bytes {bytes:?}");
+            let mut it = std::iter::once(bytes.to_vec());
+            assert_eq!(g.scan(&mut it, "t").is_err(), expected, "scan {bytes:?}");
+        }
     }
 }

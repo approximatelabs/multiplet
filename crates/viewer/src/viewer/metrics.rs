@@ -349,7 +349,7 @@ impl MetricStore {
             let rejected: Option<String> = db.query_row("SELECT value FROM meta WHERE key='metrics_rejected'", [], |r| r.get(0))
                 .optional().map_err(sql_error)?;
             store.rejected = rejected.and_then(|r| r.parse().ok()).unwrap_or(0);
-            Ok(!store.rows.is_empty())
+            Ok(true)
         }).map_err(spec)?;
         if indexed {
             store.files = store.rows.iter().map(|r| r.path.clone()).collect();
@@ -360,5 +360,56 @@ impl MetricStore {
             store.add_log(&archive.reader.read(&entry, None).map_err(spec)?);
         }
         Ok(store)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct CountingBlobs {
+        inner: multiplet_spec::datasets::LocalBlobs,
+        opens: Arc<AtomicUsize>,
+    }
+
+    impl multiplet_spec::datasets::OpenBlob for CountingBlobs {
+        fn open_blob(&self, sha: &str) -> multiplet_spec::Result<Box<dyn multiplet_spec::datasets::SeekRead>> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            self.inner.open_blob(sha)
+        }
+    }
+
+    #[test]
+    fn from_archive_treats_empty_metrics_table_as_authoritative() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("run");
+        std::fs::create_dir_all(root.join("agents")).unwrap();
+        std::fs::create_dir_all(root.join("outbox")).unwrap();
+        // Put a metric line in outbox/log.jsonl, then pack with an empty metrics table (0 rows).
+        std::fs::write(
+            root.join(LOG),
+            b"{\"kind\":\"metric\",\"agent\":\"a0\",\"seq\":1,\"at\":1000,\"data\":{\"metric\":\"loss\",\"value\":1.5}}\n",
+        )
+        .unwrap();
+        let packed = tmp.path().join("packed");
+        multiplet_archive::runpack::pack(&root, &packed, &Default::default(), &|| {}, |_, _, _, _, _| {
+            Ok(multiplet_archive::runpack::Analysis {
+                tokenizers: serde_json::json!({}),
+                models: serde_json::json!({}),
+            })
+        })
+        .unwrap();
+
+        let (digest, reader) = multiplet_spec::datasets::open_local(&packed).unwrap();
+        let opens = Arc::new(AtomicUsize::new(0));
+        let reader = reader.map_open_blob(|inner| CountingBlobs { inner, opens: Arc::clone(&opens) });
+        let archive = multiplet_archive::reader::Archive::new(Some(packed), Some(digest), reader, None);
+
+        let store = MetricStore::from_archive(&archive).unwrap();
+        assert_eq!(store.len(), 0);
+        // Should not have fallen through to read outbox/log.jsonl from blobs.
+        assert_eq!(opens.load(Ordering::SeqCst), 0);
     }
 }

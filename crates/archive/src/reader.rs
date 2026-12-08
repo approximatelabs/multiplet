@@ -254,6 +254,15 @@ pub fn rows(db: &rusqlite::Connection, sql: &str, params: &[rusqlite::types::Val
     Ok(out)
 }
 
+const DB_POOL_MAX: usize = 8;
+const GREP_BATCH: usize = 64;
+
+#[derive(Default)]
+struct DbState {
+    path: Option<PathBuf>,
+    pool: Vec<rusqlite::Connection>,
+}
+
 /// ``Archive``: a run version, a version folder or a checked manifest whose blobs the
 /// reader opens; ``index`` answers a local path of the version's index when it is
 /// fetched elsewhere.
@@ -262,8 +271,10 @@ pub struct Archive<B: fmt::OpenBlob> {
     pub digest: Option<String>,
     pub reader: fmt::Reader<B>,
     index: Option<Box<dyn Fn() -> Result<PathBuf> + Send + Sync>>,
-    db: Mutex<Option<rusqlite::Connection>>,
+    db: Mutex<DbState>,
+    db_loading: Mutex<()>,
     run: Mutex<Option<Value>>,
+    run_loading: Mutex<()>,
     lines: Mutex<Vec<(String, Arc<LineFile>)>>,
     lines_loading: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     scratch: Mutex<Option<tempfile::TempPath>>,
@@ -282,8 +293,10 @@ impl<B: fmt::OpenBlob> Archive<B> {
                index: Option<Box<dyn Fn() -> Result<PathBuf> + Send + Sync>>) -> Self {
         Archive {
             root, digest, reader, index,
-            db: Mutex::new(None),
+            db: Mutex::new(DbState::default()),
+            db_loading: Mutex::new(()),
             run: Mutex::new(None),
+            run_loading: Mutex::new(()),
             lines: Mutex::new(vec![]),
             lines_loading: Mutex::new(HashMap::new()),
             scratch: Mutex::new(None),
@@ -292,26 +305,85 @@ impl<B: fmt::OpenBlob> Archive<B> {
 
     /// ``manifest``: the run record (``.multiplet/run.json``).
     pub fn manifest(&self) -> Result<Value> {
-        let mut run = self.run.lock().unwrap();
-        if run.is_none() {
-            *run = Some(match self.reader.entry(layout::RUN)? {
-                Some(entry) => multiplet_spec::json::parse(&self.reader.read(&entry, None)?)?,
-                None => Value::Object(Default::default()),
-            });
+        if let Some(found) = self.run.lock().unwrap().as_ref() {
+            return Ok(found.clone());
         }
-        Ok(run.clone().unwrap())
+        let _loading = self.run_loading.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = self.run.lock().unwrap().as_ref() {
+            return Ok(found.clone());
+        }
+        let loaded = match self.reader.entry(layout::RUN)? {
+            Some(entry) => multiplet_spec::json::parse(&self.reader.read(&entry, None)?)?,
+            None => Value::Object(Default::default()),
+        };
+        *self.run.lock().unwrap() = Some(loaded.clone());
+        Ok(loaded)
     }
 
     /// ``db``: the index, open read-only (fetched or assembled on first use), for ``f``.
     pub fn with_db<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T>) -> Result<T> {
-        let mut db = self.db.lock().unwrap();
-        if db.is_none() {
-            let path = match &self.index { Some(index) => index()?, None => self.index_path()? };
-            let conn = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI)
+        let (path, pooled) = {
+            let mut db = self.db.lock().unwrap();
+            match &db.path {
+                Some(path) => (Some(path.clone()), db.pool.pop()),
+                None => (None, None),
+            }
+        };
+        let (path, conn) = match (path, pooled) {
+            (Some(path), Some(conn)) => (path, conn),
+            (Some(path), None) => {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+                )
                 .map_err(store::sql_error)?;
-            *db = Some(conn);
+                (path, conn)
+            }
+            (None, _) => {
+                let path = {
+                    let _loading = self.db_loading.lock().unwrap_or_else(|e| e.into_inner());
+                    let existing = self.db.lock().unwrap().path.clone();
+                    match existing {
+                        Some(path) => path,
+                        None => {
+                            let path = match &self.index {
+                                Some(index) => index()?,
+                                None => self.index_path()?,
+                            };
+                            self.db.lock().unwrap().path = Some(path.clone());
+                            path
+                        }
+                    }
+                };
+                let pooled = self.db.lock().unwrap().pool.pop();
+                let conn = match pooled {
+                    Some(conn) => conn,
+                    None => rusqlite::Connection::open_with_flags(
+                        &path,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+                    )
+                    .map_err(store::sql_error)?,
+                };
+                (path, conn)
+            }
+        };
+        struct ReturnConn<'a> {
+            db: &'a Mutex<DbState>,
+            expected: PathBuf,
+            conn: Option<rusqlite::Connection>,
         }
-        f(db.as_ref().unwrap())
+        impl Drop for ReturnConn<'_> {
+            fn drop(&mut self) {
+                if let Some(conn) = self.conn.take() {
+                    let mut db = self.db.lock().unwrap();
+                    if db.path.as_ref() == Some(&self.expected) && db.pool.len() < DB_POOL_MAX {
+                        db.pool.push(conn);
+                    }
+                }
+            }
+        }
+        let guard = ReturnConn { db: &self.db, expected: path, conn: Some(conn) };
+        f(guard.conn.as_ref().unwrap())
     }
 
     fn index_path(&self) -> Result<PathBuf> {
@@ -342,8 +414,11 @@ impl<B: fmt::OpenBlob> Archive<B> {
 
     /// The index let go and any assembled copy removed.
     pub fn close(&self) {
-        let mut db = self.db.lock().unwrap();
-        *db = None;
+        {
+            let mut db = self.db.lock().unwrap();
+            db.path = None;
+            db.pool.clear();
+        }
         *self.scratch.lock().unwrap() = None;
     }
 
@@ -352,12 +427,15 @@ impl<B: fmt::OpenBlob> Archive<B> {
     }
 
     pub fn children(&self, path: &str) -> Result<Vec<Value>> {
-        if self.reader.stat(path)?.is_none() { return Err(missing_path(path)); }
-        Ok(self.reader.children(path)?.into_iter().map(view).collect())
+        let entries = self.reader.children(path)?;
+        if entries.is_empty() && !fmt::norm(path).is_empty() && self.reader.entry(path)?.is_none() {
+            return Err(missing_path(path));
+        }
+        Ok(entries.into_iter().map(view).collect())
     }
 
     pub fn read_optional(&self, path: &str) -> Result<Option<Vec<u8>>> {
-        let Some(entry) = self.reader.stat(path)? else { return Ok(None) };
+        let Some(entry) = self.reader.entry(path)? else { return Ok(None) };
         match entry.get("kind").and_then(Value::as_str).unwrap_or("file") {
             "file" => self.reader.read(&entry, None).map(Some),
             "sparse" => Err(archive_error(format!("{} is a sparse file of {} bytes: pull it (holes stay holes)", crate::text(&entry["path"]), entry["size"]))),
@@ -402,6 +480,21 @@ impl<B: fmt::OpenBlob> Archive<B> {
     /// ``(path, line number, line)`` for
     /// every matching line of every text file.
     pub fn grep(&self, pattern: &str, prefix: &str, ignore_case: bool, fixed: bool) -> Result<Vec<(String, usize, String)>> {
+        self.grep_filtered(pattern, prefix, ignore_case, fixed, None, |_| true)
+    }
+
+    /// ``(path, line number, line)`` for matching lines of text files whose path satisfies
+    /// `include`, stopping once `limit` hits have been collected. Blob reads are batched in
+    /// bounded chunks via `Reader::contents`.
+    pub fn grep_filtered(
+        &self,
+        pattern: &str,
+        prefix: &str,
+        ignore_case: bool,
+        fixed: bool,
+        limit: Option<usize>,
+        mut include: impl FnMut(&str) -> bool,
+    ) -> Result<Vec<(String, usize, String)>> {
         let source = if fixed { fancy_regex::escape(pattern).into_owned() } else { pattern.to_string() };
         let source = if ignore_case { format!("(?i){source}") } else { source };
         let regex = fancy_regex::Regex::new(&source).map_err(|e| Error::new("error", e.to_string()))?;
@@ -422,27 +515,65 @@ impl<B: fmt::OpenBlob> Archive<B> {
             let hits = stmt.query_map(rusqlite::params_from_iter(params), |row| Ok((stored_path(row.get_ref(0)?), column(row.get_ref(1)?)))).map_err(store::sql_error)?;
             hits.collect::<rusqlite::Result<Vec<_>>>().map_err(store::sql_error)
         })?;
-        let mut matches = HashMap::new();
+        if limit == Some(0) {
+            return Ok(vec![]);
+        }
+        let found: Vec<(String, Value)> = found.into_iter().filter(|(path, _)| include(path)).collect();
+        let mut matches: HashMap<Value, Vec<(usize, String)>> = HashMap::new();
         let mut out = vec![];
-        for (path, object) in found {
-            let hits = match matches.entry(object) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let text = match self.reader.entry(&path)? {
-                        Some(entry) => String::from_utf8_lossy(&self.reader.read(&entry, None)?).into_owned(),
-                        None => String::new(),
+        for chunk in found.chunks(GREP_BATCH) {
+            let mut to_read: Vec<Value> = Vec::new();
+            let mut path_objects: HashMap<String, Vec<Value>> = HashMap::new();
+            let mut queued: std::collections::HashSet<Value> = std::collections::HashSet::new();
+            for (path, object) in chunk {
+                if matches.contains_key(object) || !queued.insert(object.clone()) {
+                    continue;
+                }
+                match self.reader.entry(path)? {
+                    Some(entry) => {
+                        let key = entry.get("path").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        let need_entry = !path_objects.contains_key(&key);
+                        path_objects.entry(key).or_default().push(object.clone());
+                        if need_entry {
+                            to_read.push(entry);
+                        }
+                    }
+                    None => {
+                        matches.insert(object.clone(), vec![]);
+                    }
+                }
+            }
+            if !to_read.is_empty() {
+                for item in self.reader.contents(to_read) {
+                    let (entry, bytes) = item?;
+                    let key = entry.get("path").and_then(Value::as_str).unwrap_or_default().to_owned();
+                    let bytes = match bytes {
+                        Some(b) => b,
+                        None => self.reader.read(&entry, None)?,
                     };
+                    let text = String::from_utf8_lossy(&bytes);
                     let mut hits = vec![];
                     for (n, line) in text.split('\n').enumerate() {
                         if regex.is_match(line).map_err(|e| Error::new("error", e.to_string()))? {
                             hits.push((n + 1, line.to_string()));
                         }
                     }
-                    e.insert(hits)
+                    if let Some(objects) = path_objects.remove(&key) {
+                        for object in objects {
+                            matches.insert(object, hits.clone());
+                        }
+                    }
                 }
-            };
-            for (n, line) in hits.iter() {
-                out.push((path.clone(), *n, line.clone()));
+            }
+            for (path, object) in chunk {
+                if let Some(hits) = matches.get(object) {
+                    for (n, line) in hits {
+                        out.push((path.clone(), *n, line.clone()));
+                        if limit.is_some_and(|max| out.len() >= max) {
+                            return Ok(out);
+                        }
+                    }
+                }
             }
         }
         Ok(out)
@@ -550,8 +681,8 @@ impl<B: fmt::OpenBlob> Archive<B> {
                 }
             }
         }
-        let _guard = LoadingGuard(&self.lines_loading, path.to_owned(), Arc::clone(&path_lock));
-        let _one = path_lock.lock().unwrap();
+        let guard = LoadingGuard(&self.lines_loading, path.to_owned(), path_lock);
+        let _one = guard.2.lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut cache = self.lines.lock().unwrap();
             if let Some(k) = cache.iter().position(|(p, _)| p == path) {
@@ -582,5 +713,119 @@ impl<B: fmt::OpenBlob> Archive<B> {
         let file = self.load_lines(&path)?;
         let raw = file.get(line.wrapping_sub(1)).ok_or_else(|| Error::new("OutOfBounds", "index out of bounds"))?;
         decode(raw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Barrier;
+
+    struct CountingBlobs {
+        inner: fmt::LocalBlobs,
+        opens: Arc<AtomicUsize>,
+    }
+
+    impl fmt::OpenBlob for CountingBlobs {
+        fn open_blob(&self, sha: &str) -> Result<Box<dyn fmt::SeekRead>> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            self.inner.open_blob(sha)
+        }
+    }
+
+    #[test]
+    fn with_db_runs_concurrent_queries_in_parallel_and_close_clears_pool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_file = tmp.path().join("idx.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_file).unwrap();
+            conn.execute_batch("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (42);").unwrap();
+        }
+        let manifest = serde_json::json!({"format": "multiplet-dataset/v2", "blobs": [], "files": []});
+        let reader = fmt::Reader::new(manifest, fmt::local_blobs(tmp.path()), true).unwrap();
+        let resolves = Arc::new(AtomicUsize::new(0));
+        let resolves_cb = Arc::clone(&resolves);
+        let db_path = db_file.clone();
+        let archive = Arc::new(Archive::new(
+            None,
+            None,
+            reader,
+            Some(Box::new(move || {
+                resolves_cb.fetch_add(1, Ordering::SeqCst);
+                Ok(db_path.clone())
+            })),
+        ));
+
+        let barrier = Arc::new(Barrier::new(2));
+        let a1 = Arc::clone(&archive);
+        let b1 = Arc::clone(&barrier);
+        let t1 = std::thread::spawn(move || {
+            a1.with_db(|db| {
+                b1.wait();
+                db.query_row("SELECT x FROM t", [], |r| r.get::<_, i64>(0))
+                    .map_err(store::sql_error)
+            })
+            .unwrap()
+        });
+        let v2 = archive
+            .with_db(|db| {
+                barrier.wait();
+                db.query_row("SELECT x FROM t", [], |r| r.get::<_, i64>(0))
+                    .map_err(store::sql_error)
+            })
+            .unwrap();
+        let v1 = t1.join().unwrap();
+        assert_eq!((v1, v2), (42, 42));
+        assert_eq!(resolves.load(Ordering::SeqCst), 1);
+        assert_eq!(archive.db.lock().unwrap().pool.len(), 2);
+
+        archive.close();
+        assert!(archive.db.lock().unwrap().path.is_none());
+        assert!(archive.db.lock().unwrap().pool.is_empty());
+        assert!(archive.scratch.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn grep_filtered_excludes_paths_before_blob_reads_and_respects_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = tmp.path().join("run");
+        std::fs::create_dir_all(run.join("agents")).unwrap();
+        std::fs::create_dir_all(run.join("requests/a")).unwrap();
+        std::fs::create_dir_all(run.join("volumes/shared")).unwrap();
+        std::fs::write(run.join("requests/a/001.txt"), "needle in requests\n").unwrap();
+        std::fs::write(run.join("volumes/shared/a.txt"), "needle one\nneedle two\n").unwrap();
+        std::fs::write(run.join("volumes/shared/b.txt"), "needle three\n").unwrap();
+
+        let packed = tmp.path().join("packed");
+        crate::runpack::pack(&run, &packed, &Default::default(), &|| {}, |_, _, _, _, _| {
+            Ok(crate::runpack::Analysis {
+                tokenizers: serde_json::json!({}),
+                models: serde_json::json!({}),
+            })
+        })
+        .unwrap();
+
+        let (digest, reader) = fmt::open_local(&packed).unwrap();
+        let opens = Arc::new(AtomicUsize::new(0));
+        let reader = reader.map_open_blob(|inner| CountingBlobs { inner, opens: Arc::clone(&opens) });
+        let archive = Archive::new(Some(packed), Some(digest), reader, None);
+
+        // Excluded prefix causes zero blob opens for excluded files.
+        let hits = archive
+            .grep_filtered("needle", "requests", true, true, Some(10), |p| !p.starts_with("requests/"))
+            .unwrap();
+        assert!(hits.is_empty());
+        assert_eq!(opens.load(Ordering::SeqCst), 0);
+
+        // Limit stops at 2 hits in path order.
+        let hits = archive
+            .grep_filtered("needle", "", true, true, Some(2), |p| !p.starts_with("requests/"))
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].0, "volumes/shared/a.txt");
+        assert_eq!(hits[0].1, 1);
+        assert_eq!(hits[1].0, "volumes/shared/a.txt");
+        assert_eq!(hits[1].1, 2);
     }
 }

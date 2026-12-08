@@ -10,7 +10,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -274,7 +274,7 @@ pub fn norm(path: &str) -> String {
     if clean == "." { String::new() } else { clean.to_string() }
 }
 
-pub const PART_CACHE: usize = 8;
+pub const PART_CACHE: usize = 32;
 enum EntryTable {
     Inline(Arc<Vec<Value>>),
     Parts(Vec<Part>),
@@ -287,6 +287,7 @@ pub struct Reader<B: OpenBlob> {
     pub run: bool,
     table: EntryTable,
     parts: Mutex<IndexMap<usize, Arc<Vec<Value>>>>,
+    parts_loading: Mutex<HashMap<usize, Arc<Mutex<()>>>>,
 }
 
 impl<B: OpenBlob> Reader<B> {
@@ -302,7 +303,15 @@ impl<B: OpenBlob> Reader<B> {
             Some(_) => return Err(Error::new("InvalidType", "manifest files must be a list")),
             None => EntryTable::Parts(wire::parts(fields.get("parts").ok_or_else(|| Error::new("MissingKey", "'parts'"))?)?),
         };
-        Ok(Self { open_blob, check_files, blobs, run, table, parts: Default::default() })
+        Ok(Self {
+            open_blob,
+            check_files,
+            blobs,
+            run,
+            table,
+            parts: Default::default(),
+            parts_loading: Default::default(),
+        })
     }
 
     pub fn map_open_blob<C: OpenBlob>(self, map: impl FnOnce(B) -> C) -> Reader<C> {
@@ -313,6 +322,7 @@ impl<B: OpenBlob> Reader<B> {
             run: self.run,
             table: self.table,
             parts: self.parts,
+            parts_loading: self.parts_loading,
         }
     }
 
@@ -329,6 +339,28 @@ impl<B: OpenBlob> Reader<B> {
             return Err(data_error("this version has no parts"));
         };
         let p = records.get(index).ok_or_else(|| Error::new("OutOfBounds", "index out of bounds"))?;
+        let part_lock = {
+            let mut loading = self.parts_loading.lock().unwrap();
+            Arc::clone(loading.entry(index).or_insert_with(|| Arc::new(Mutex::new(()))))
+        };
+        struct LoadingGuard<'a>(&'a Mutex<HashMap<usize, Arc<Mutex<()>>>>, usize, Arc<Mutex<()>>);
+        impl Drop for LoadingGuard<'_> {
+            fn drop(&mut self) {
+                let mut loading = self.0.lock().unwrap();
+                if loading.get(&self.1).is_some_and(|e| Arc::ptr_eq(e, &self.2) && Arc::strong_count(e) <= 2) {
+                    loading.remove(&self.1);
+                }
+            }
+        }
+        let guard = LoadingGuard(&self.parts_loading, index, part_lock);
+        let _one = guard.2.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut parts = self.parts.lock().unwrap();
+            if let Some(entries) = parts.shift_remove(&index) {
+                parts.insert(index, entries.clone());
+                return Ok(entries);
+            }
+        }
         let size = p.size.as_str();
         let count = size.parse::<i64>().ok().filter(|_| size.parse::<isize>().is_ok());
         let count = count.ok_or_else(|| Error::new("Overflow", "size out of range for isize"))?;
@@ -352,6 +384,7 @@ impl<B: OpenBlob> Reader<B> {
                 }
             })?;
         let mut cache = self.parts.lock().unwrap();
+        cache.shift_remove(&index);
         cache.insert(index, entries.clone());
         while cache.len() > PART_CACHE {
             cache.shift_remove_index(0);
@@ -979,6 +1012,91 @@ impl<I: Iterator<Item = Result<Vec<u8>>>> ChunkReader<I> {
             self.at = end;
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Barrier;
+
+    struct SlowBlobs {
+        data: HashMap<String, Vec<u8>>,
+        opens: AtomicUsize,
+    }
+
+    impl OpenBlob for SlowBlobs {
+        fn open_blob(&self, sha: &str) -> Result<Box<dyn SeekRead>> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            let bytes = self.data.get(sha).cloned().ok_or_else(|| Error::new("NotFound", sha))?;
+            Ok(Box::new(io::Cursor::new(bytes)))
+        }
+    }
+
+    #[test]
+    fn part_deduplicates_concurrent_cold_loads_and_refreshes_lru() {
+        assert_eq!(PART_CACHE, 32);
+        let payload = b"hello";
+        let payload_sha = hex_digest(payload);
+        let entries = vec![
+            serde_json::json!({
+                "path": "a.txt",
+                "size": payload.len(),
+                "mode": 0o644,
+                "sha256": payload_sha,
+                "data": [[0, 0, payload.len()]]
+            }),
+            serde_json::json!({
+                "path": "b.txt",
+                "size": payload.len(),
+                "mode": 0o644,
+                "sha256": payload_sha,
+                "data": [[0, 0, payload.len()]]
+            }),
+        ];
+        let mut blobs = HashMap::new();
+        blobs.insert(payload_sha.clone(), payload.to_vec());
+        let mut part_shas = Vec::new();
+        let mut store_part = |sha: &str, data: &[u8]| {
+            part_shas.push(sha.to_owned());
+            blobs.insert(sha.to_owned(), data.to_vec());
+            Ok(())
+        };
+        let manifest = super::super::with_part_limits(
+            &serde_json::json!({"format": "multiplet-dataset/v2"}),
+            entries,
+            vec![serde_json::json!({"sha256": payload_sha, "size": payload.len()})],
+            &mut store_part,
+            1,
+            1,
+        )
+        .unwrap();
+        assert_eq!(part_shas.len(), 2);
+
+        // Two threads request the same cold part simultaneously; only one blob open occurs.
+        let start = Arc::new(Barrier::new(2));
+        let reader = Arc::new(
+            Reader::new(
+                manifest,
+                SlowBlobs { data: blobs, opens: AtomicUsize::new(0) },
+                true,
+            )
+            .unwrap(),
+        );
+        let r1 = Arc::clone(&reader);
+        let s1 = Arc::clone(&start);
+        let t1 = std::thread::spawn(move || {
+            s1.wait();
+            r1.part(0).unwrap()
+        });
+        start.wait();
+        let p2 = reader.part(0).unwrap();
+        let p1 = t1.join().unwrap();
+        assert!(Arc::ptr_eq(&p1, &p2));
+        assert_eq!(reader.open_blob.opens.load(Ordering::SeqCst), 1);
     }
 }
 

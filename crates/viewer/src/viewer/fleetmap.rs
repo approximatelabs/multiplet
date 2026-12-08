@@ -6,8 +6,8 @@ use crate::json::{self as codec, Json};
 use super::mapbuilder::{round_n, EventKind, BLOCK, CELL, CHUNK, EVENT_KINDS, LEVELS};
 use serde::{Deserialize, Serialize, Serializer};
 use serde::ser::SerializeMap;
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const ROOT: &str = ".multiplet/derived/map";
 /// The packed map's derivation this module reads as current.
@@ -188,6 +188,35 @@ impl<'a> MessageQuery<'a> {
     }
 }
 
+struct LoadingGuard<'a, K: Eq + std::hash::Hash> {
+    map: &'a Mutex<HashMap<K, Arc<Mutex<()>>>>,
+    key: K,
+    lock: Arc<Mutex<()>>,
+}
+
+impl<'a, K: Eq + std::hash::Hash + Clone> LoadingGuard<'a, K> {
+    fn acquire(map: &'a Mutex<HashMap<K, Arc<Mutex<()>>>>, key: K) -> Self {
+        let lock = {
+            let mut loading = map.lock().unwrap();
+            Arc::clone(loading.entry(key.clone()).or_insert_with(|| Arc::new(Mutex::new(()))))
+        };
+        Self { map, key, lock }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl<K: Eq + std::hash::Hash> Drop for LoadingGuard<'_, K> {
+    fn drop(&mut self) {
+        let mut loading = self.map.lock().unwrap();
+        if loading.get(&self.key).is_some_and(|e| Arc::ptr_eq(e, &self.lock) && Arc::strong_count(e) <= 2) {
+            loading.remove(&self.key);
+        }
+    }
+}
+
 /// A fleet map read through ``read``.
 pub struct FleetMap {
     read: Read,
@@ -198,10 +227,13 @@ pub struct FleetMap {
     pub n: usize,
     pub index: Vec<String>,
     textures: Mutex<HashMap<i128, Arc<[u8]>>>,
+    textures_loading: Mutex<HashMap<i128, Arc<Mutex<()>>>>,
     tile_cache: Mutex<indexmap::IndexMap<(i128, i128), Option<Arc<[u8]>>>>,
     label_cache: Mutex<indexmap::IndexMap<(i128, i128), Option<Arc<[u8]>>>>,
-    messages: Mutex<VecDeque<(usize, Arc<[Json]>)>>,
-    lines: Mutex<Option<Vec<u8>>>,
+    messages: Mutex<indexmap::IndexMap<usize, Arc<[Json]>>>,
+    messages_loading: Mutex<HashMap<usize, Arc<Mutex<()>>>>,
+    lines: Mutex<Option<Arc<[u8]>>>,
+    lines_loading: Mutex<()>,
 }
 
 impl FleetMap {
@@ -221,10 +253,13 @@ impl FleetMap {
             n: index.len(),
             index,
             textures: Mutex::new(HashMap::new()),
+            textures_loading: Mutex::new(HashMap::new()),
             tile_cache: Mutex::new(indexmap::IndexMap::new()),
             label_cache: Mutex::new(indexmap::IndexMap::new()),
-            messages: Mutex::new(VecDeque::new()),
+            messages: Mutex::new(indexmap::IndexMap::new()),
+            messages_loading: Mutex::new(HashMap::new()),
             lines: Mutex::new(None),
+            lines_loading: Mutex::new(()),
         })
     }
 
@@ -248,14 +283,17 @@ impl FleetMap {
         if !self.meta.levels.contains(&level) {
             return Err(Error::not_found(format!("'no texture level {level}'")));
         }
-        let mut textures = self.textures.lock().unwrap();
-        let data = match textures.entry(level) {
-            std::collections::hash_map::Entry::Occupied(hit) => hit.into_mut(),
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert((self.read)(&format!("{ROOT}/texture/{level}.bin"))?.unwrap_or_default().into())
-            }
-        };
-        Ok(data.clone())
+        if let Some(hit) = self.textures.lock().unwrap().get(&level) {
+            return Ok(Arc::clone(hit));
+        }
+        let guard = LoadingGuard::acquire(&self.textures_loading, level);
+        let _one = guard.lock();
+        if let Some(hit) = self.textures.lock().unwrap().get(&level) {
+            return Ok(Arc::clone(hit));
+        }
+        let data: Arc<[u8]> = (self.read)(&format!("{ROOT}/texture/{level}.bin"))?.unwrap_or_default().into();
+        self.textures.lock().unwrap().insert(level, Arc::clone(&data));
+        Ok(data)
     }
 
     fn cache_get(cache: &Mutex<indexmap::IndexMap<(i128, i128), Option<Arc<[u8]>>>>, key: (i128, i128)) -> Option<Option<Arc<[u8]>>> {
@@ -368,23 +406,98 @@ impl FleetMap {
         (self.read)(&format!("{ROOT}/matrix.json"))
     }
 
-    /// One chunk of messages (the last 16 kept).
-    fn message_chunk(&self, c: usize) -> Result<Arc<[Json]>> {
+    fn message_chunk_cached(&self, c: usize) -> Option<Arc<[Json]>> {
         let mut cache = self.messages.lock().unwrap();
-        if let Some(k) = cache.iter().position(|(n, _)| *n == c) {
-            return Ok(cache[k].1.clone());
+        let rows = cache.shift_remove(&c)?;
+        cache.insert(c, Arc::clone(&rows));
+        Some(rows)
+    }
+
+    fn message_chunk_put(&self, c: usize, rows: Arc<[Json]>) {
+        let mut cache = self.messages.lock().unwrap();
+        cache.shift_remove(&c);
+        cache.insert(c, rows);
+        while cache.len() > 16 {
+            cache.shift_remove_index(0);
+        }
+    }
+
+    /// One chunk of messages (the last 16 kept, LRU).
+    fn message_chunk(&self, c: usize) -> Result<Arc<[Json]>> {
+        if let Some(rows) = self.message_chunk_cached(c) {
+            return Ok(rows);
+        }
+        let guard = LoadingGuard::acquire(&self.messages_loading, c);
+        let _one = guard.lock();
+        if let Some(rows) = self.message_chunk_cached(c) {
+            return Ok(rows);
         }
         let data = (self.read)(&format!("{ROOT}/messages/{c}.json"))?.unwrap_or_else(|| b"[]".to_vec());
         let rows: Arc<[Json]> = match codec::load_bytes(&data)? { Json::Array(rows) => rows.into(), _ => Arc::default() };
-        cache.push_back((c, rows.clone()));
-        while cache.len() > 16 {
-            cache.pop_front();
-        }
+        self.message_chunk_put(c, Arc::clone(&rows));
         Ok(rows)
     }
 
+    fn preload_message_chunks(&self, chunks: &[usize]) -> Result<HashMap<usize, Arc<[Json]>>> {
+        let Some(read_many) = &self.read_many else {
+            return Ok(HashMap::new());
+        };
+        let uncached: Vec<(usize, String)> = {
+            let cache = self.messages.lock().unwrap();
+            chunks
+                .iter()
+                .copied()
+                .filter(|c| !cache.contains_key(c))
+                .map(|c| (c, format!("{ROOT}/messages/{c}.json")))
+                .collect()
+        };
+        if uncached.len() <= 1 {
+            return Ok(HashMap::new());
+        }
+        let paths: Vec<String> = uncached.iter().map(|(_, p)| p.clone()).collect();
+        let mut fetched = read_many(&paths)?;
+        let mut preloaded = HashMap::with_capacity(uncached.len());
+        for (c, path) in uncached {
+            let data = fetched.remove(&path).unwrap_or_else(|| b"[]".to_vec());
+            let rows: Arc<[Json]> = match codec::load_bytes(&data)? { Json::Array(rows) => rows.into(), _ => Arc::default() };
+            self.message_chunk_put(c, Arc::clone(&rows));
+            preloaded.insert(c, rows);
+        }
+        Ok(preloaded)
+    }
+
     pub(super) fn messages(&self, query: &MessageQuery) -> Result<MessagePage<Json>> {
-        query.page(&self.meta.message_offsets, |c| self.message_chunk(c), |row| {
+        let preloaded = if self.read_many.is_some() {
+            let offsets = &self.meta.message_offsets;
+            let unfiltered = query.scope == "all" && query.sender.is_none() && query.to.is_none()
+                && query.needle.is_empty() && query.agent.is_none();
+            let mut needed = Vec::new();
+            if unfiltered {
+                let mut c = offsets.partition_point(|x| *x <= query.offset).saturating_sub(1);
+                let end_pos = query.offset.saturating_add(query.limit);
+                while c + 1 < offsets.len() && offsets[c] < end_pos {
+                    if offsets[c] != offsets[c + 1] {
+                        needed.push(c);
+                    }
+                    c += 1;
+                }
+            } else {
+                for (c, pair) in offsets.windows(2).enumerate() {
+                    if pair[0] != pair[1] {
+                        needed.push(c);
+                    }
+                }
+            }
+            self.preload_message_chunks(&needed)?
+        } else {
+            HashMap::new()
+        };
+        query.page(&self.meta.message_offsets, |c| {
+            if let Some(rows) = preloaded.get(&c) {
+                return Ok(Arc::clone(rows));
+            }
+            self.message_chunk(c)
+        }, |row| {
             let field = |k: usize| row.get(k).map(codec::display).unwrap_or_default();
             query.matches(&field(1), &field(2), &field(3))
         })
@@ -393,37 +506,174 @@ impl FleetMap {
     /// Every direct message as a line (the map's lines.bin, or for a
     /// map packed before it, read once from its message chunks).
     pub fn lines_bytes(&self, since: usize) -> Result<Vec<u8>> {
-        let mut lines = self.lines.lock().unwrap();
-        if lines.is_none() {
-            let data = match (self.read)(&format!("{ROOT}/lines.bin"))? {
-                Some(d) => d,
-                None => {
-                    let (mut t, mut a, mut b) = (vec![], vec![], vec![]);
-                    let offsets = &self.meta.message_offsets;
-                    for c in 0..offsets.len().saturating_sub(1) {
-                        if offsets[c + 1] == offsets[c] {
-                            continue;
-                        }
-                        for m in self.message_chunk(c)?.iter() {
-                            let Some(l) = m.as_array() else { continue };
-                            let (from, dest) = (l.get(1).map(codec::display), l.get(2).map(codec::display));
-                            if let (Some(x), Some(y)) = (from.as_deref().and_then(|f| self.position(f)), dest.as_deref().and_then(|d| self.position(d))) {
-                                t.push(l.first().and_then(Json::as_f64).unwrap_or(0.0));
-                                a.push(x as u32);
-                                b.push(y as u32);
+        let cached = self.lines.lock().unwrap().clone();
+        let data = match cached {
+            Some(d) => d,
+            None => {
+                let _loading = self.lines_loading.lock().unwrap_or_else(|e| e.into_inner());
+                let cached = self.lines.lock().unwrap().clone();
+                match cached {
+                    Some(d) => d,
+                    None => {
+                        let built: Arc<[u8]> = match (self.read)(&format!("{ROOT}/lines.bin"))? {
+                            Some(d) => d.into(),
+                            None => {
+                                let (mut t, mut a, mut b) = (vec![], vec![], vec![]);
+                                let offsets = &self.meta.message_offsets;
+                                let needed: Vec<usize> = (0..offsets.len().saturating_sub(1))
+                                    .filter(|&c| offsets[c + 1] != offsets[c])
+                                    .collect();
+                                let preloaded = self.preload_message_chunks(&needed)?;
+                                for c in needed {
+                                    let chunk = match preloaded.get(&c) {
+                                        Some(rows) => Arc::clone(rows),
+                                        None => self.message_chunk(c)?,
+                                    };
+                                    for m in chunk.iter() {
+                                        let Some(l) = m.as_array() else { continue };
+                                        let (from, dest) = (l.get(1).map(codec::display), l.get(2).map(codec::display));
+                                        if let (Some(x), Some(y)) = (from.as_deref().and_then(|f| self.position(f)), dest.as_deref().and_then(|d| self.position(d))) {
+                                            t.push(l.first().and_then(Json::as_f64).unwrap_or(0.0));
+                                            a.push(x as u32);
+                                            b.push(y as u32);
+                                        }
+                                    }
+                                }
+                                lines_bytes(&t, &a, &b, self.n, 0, None).into()
                             }
-                        }
+                        };
+                        *self.lines.lock().unwrap() = Some(Arc::clone(&built));
+                        built
                     }
-                    lines_bytes(&t, &a, &b, self.n, 0, None)
                 }
-            };
-            *lines = Some(data);
-        }
-        let data = lines.as_ref().unwrap();
+            }
+        };
         if since == 0 {
-            return Ok(data.clone());
+            return Ok(data.to_vec());
         }
-        let (t, a, b, _) = parse_lines(data)?;
+        let (t, a, b, _) = parse_lines(&data)?;
         Ok(lines_bytes(&t, &a, &b, self.n, since, None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Barrier;
+
+    fn sample_summary(offsets: &[i128]) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "agents": [{"id": "a0"}, {"id": "a1"}],
+            "run": {"t0": 100.0},
+            "map": {
+                "cell": 3,
+                "levels": [256, 1024],
+                "blocks": 1,
+                "chunks": 1,
+                "derivation": DERIVATION,
+                "message_offsets": offsets,
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn texture_loads_different_levels_in_parallel_and_dedups_same_level() {
+        let summary = sample_summary(&[0]);
+        let barrier = Arc::new(Barrier::new(2));
+        let calls_256 = Arc::new(AtomicUsize::new(0));
+        let calls_1024 = Arc::new(AtomicUsize::new(0));
+        let b = Arc::clone(&barrier);
+        let c256 = Arc::clone(&calls_256);
+        let c1024 = Arc::clone(&calls_1024);
+        let read: Read = Box::new(move |path: &str| {
+            if path.ends_with("/summary.json") {
+                return Ok(Some(summary.clone()));
+            }
+            if path.ends_with("/texture/256.bin") {
+                c256.fetch_add(1, Ordering::SeqCst);
+                b.wait();
+                return Ok(Some(vec![1, 2, 3]));
+            }
+            if path.ends_with("/texture/1024.bin") {
+                c1024.fetch_add(1, Ordering::SeqCst);
+                b.wait();
+                return Ok(Some(vec![4, 5, 6]));
+            }
+            Ok(None)
+        });
+        let map = Arc::new(FleetMap::new(read).unwrap());
+        let m1 = Arc::clone(&map);
+        let t1 = std::thread::spawn(move || m1.texture(256).unwrap());
+        let d1024 = map.texture(1024).unwrap();
+        let d256 = t1.join().unwrap();
+        assert_eq!(&*d256, &[1, 2, 3]);
+        assert_eq!(&*d1024, &[4, 5, 6]);
+        assert_eq!(calls_256.load(Ordering::SeqCst), 1);
+        assert_eq!(calls_1024.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn messages_batches_uncached_chunks_and_uses_lru_cache() {
+        let offsets: Vec<i128> = (0..=18).collect();
+        let summary = sample_summary(&offsets);
+        let single_reads = Arc::new(AtomicUsize::new(0));
+        let batch_reads = Arc::new(AtomicUsize::new(0));
+        let sr = Arc::clone(&single_reads);
+        let br = Arc::clone(&batch_reads);
+        let make_chunk = |c: usize| -> Vec<u8> {
+            serde_json::to_vec(&serde_json::json!([[c as f64, "a0", "a1", format!("msg-{c}")]])).unwrap()
+        };
+        let read: Read = Box::new(move |path: &str| {
+            if path.ends_with("/summary.json") {
+                return Ok(Some(summary.clone()));
+            }
+            sr.fetch_add(1, Ordering::SeqCst);
+            let idx: usize = path
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .strip_suffix(".json")
+                .unwrap()
+                .parse()
+                .unwrap();
+            Ok(Some(make_chunk(idx)))
+        });
+        let read_many: ReadMany = Box::new(move |paths: &[String]| {
+            br.fetch_add(1, Ordering::SeqCst);
+            let mut out = HashMap::new();
+            for p in paths {
+                let idx: usize = p
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .strip_suffix(".json")
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                out.insert(p.clone(), make_chunk(idx));
+            }
+            Ok(out)
+        });
+        let map = FleetMap::new(read).unwrap().with_read_many(read_many);
+
+        // Filtered query across 18 chunks uses a single read_many batch without single-chunk re-reads.
+        let q = [("q".into(), "msg-".into()), ("limit".into(), "50".into())].into();
+        let page = map.messages(&MessageQuery::read(&q).unwrap()).unwrap();
+        assert_eq!(page.total, 18);
+        assert_eq!(page.rows.len(), 18);
+        assert_eq!(batch_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(single_reads.load(Ordering::SeqCst), 0);
+
+        // LRU check: chunks 2..18 are currently in the 16-entry cache (2 is oldest).
+        // Touching chunk 2 promotes it to MRU, so loading chunk 0 evicts chunk 3 instead of chunk 2.
+        let _ = map.message_chunk(2).unwrap();
+        assert_eq!(single_reads.load(Ordering::SeqCst), 0);
+        let _ = map.message_chunk(0).unwrap();
+        assert_eq!(single_reads.load(Ordering::SeqCst), 1);
+        // Chunk 2 must still be cached (no additional read).
+        let _ = map.message_chunk(2).unwrap();
+        assert_eq!(single_reads.load(Ordering::SeqCst), 1);
     }
 }

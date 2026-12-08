@@ -150,7 +150,7 @@ impl Brief {
 /// whose calls cannot be read keeps the map it was packed with.
 pub fn open_map<B: OpenBlob>(archive: &Archive<B>, read: fleetmap::Read, read_many: Option<fleetmap::ReadMany>) -> Result<fleetmap::FleetMap> {
     let mut packed = None;
-    if archive.reader.stat(&format!("{}/summary.json", fleetmap::ROOT)).map_err(spec_error)?.is_some() {
+    if archive.reader.entry(&format!("{}/summary.json", fleetmap::ROOT)).map_err(spec_error)?.is_some() {
         let mut map = fleetmap::FleetMap::new(read)?;
         if let Some(rm) = read_many {
             map = map.with_read_many(rm);
@@ -169,6 +169,39 @@ pub fn open_map<B: OpenBlob>(archive: &Archive<B>, read: fleetmap::Read, read_ma
     }
 }
 
+struct LiveGzCache {
+    raw: Arc<Vec<u8>>,
+    gz: Vec<u8>,
+    guard: Option<Arc<crate::exposure::Guard>>,
+    node: Option<ResponseGuard>,
+}
+
+fn same_node_guard(a: &Option<ResponseGuard>, b: &Option<ResponseGuard>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::ptr::eq(Arc::as_ptr(a) as *const (), Arc::as_ptr(b) as *const ()),
+        _ => false,
+    }
+}
+
+struct ApiReply {
+    reply: Reply,
+    gzip_level: Option<u32>,
+    pre_checked: bool,
+}
+
+impl ApiReply {
+    fn plain(reply: Reply) -> Self {
+        Self { reply, gzip_level: None, pre_checked: false }
+    }
+    fn gzip_after(reply: Reply, level: Option<u32>) -> Self {
+        Self { reply, gzip_level: level, pre_checked: false }
+    }
+    fn pre_checked(reply: Reply) -> Self {
+        Self { reply, gzip_level: None, pre_checked: true }
+    }
+}
+
 /// ``Viewer``: one run version, its fleet map, an open archive.
 pub struct Viewer {
     pub comparisons: Vec<metrics::Comparison>,
@@ -177,11 +210,14 @@ pub struct Viewer {
     pub map: Option<fleetmap::FleetMap>,
     /// A running fleet's folder, tailed in the background (viewapi.LiveViewer).
     pub live: Option<Arc<live_run::LiveRun>>,
-    /// A live summary snapshot and its gzip, compressed once per snapshot.
-    live_gz: Mutex<Option<(Arc<Vec<u8>>, Vec<u8>)>>,
+    /// A live summary snapshot and its checked+gzipped bytes, compressed once per snapshot.
+    live_gz: Mutex<Option<LiveGzCache>>,
     metrics: Mutex<Option<Arc<metrics::MetricStore>>>,
+    metrics_loading: Mutex<()>,
     outbox: Mutex<Option<Arc<crate::outbox_read::Index>>>,
+    outbox_loading: Mutex<()>,
     guard: Mutex<Option<Option<Arc<crate::exposure::Guard>>>>,
+    guard_loading: Mutex<()>,
     /// The server's own internal addresses: checked alongside the run's exposure guard,
     /// which is what merging them into one guard does.
     pub node_guard: Mutex<Option<ResponseGuard>>,
@@ -206,8 +242,10 @@ impl Viewer {
         let read_many: fleetmap::ReadMany = Box::new(move |paths| batch_source.read_many_optional(paths).map_err(spec_error));
         let map = open_map(&archive, read, Some(read_many))?;
         Ok(Viewer { comparisons: Vec::new(), path, archive: Some(archive), map: Some(map), live: None, live_gz: Mutex::new(None),
-                    metrics: Mutex::new(None), outbox: Mutex::new(None),
-                    guard: Mutex::new(None), node_guard: Mutex::new(None), on_exposure: Mutex::new(None), download_limit: Mutex::new(None) })
+                    metrics: Mutex::new(None), metrics_loading: Mutex::new(()),
+                    outbox: Mutex::new(None), outbox_loading: Mutex::new(()),
+                    guard: Mutex::new(None), guard_loading: Mutex::new(()),
+                    node_guard: Mutex::new(None), on_exposure: Mutex::new(None), download_limit: Mutex::new(None) })
     }
 
     /// A running fleet's folder, tailed in the
@@ -220,8 +258,10 @@ impl Viewer {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         Ok(Viewer { comparisons: Vec::new(), path: path.to_path_buf(), archive: None, map: None, live: Some(run), live_gz: Mutex::new(None),
-                    metrics: Mutex::new(None), outbox: Mutex::new(None),
-                    guard: Mutex::new(None), node_guard: Mutex::new(None), on_exposure: Mutex::new(None), download_limit: Mutex::new(None) })
+                    metrics: Mutex::new(None), metrics_loading: Mutex::new(()),
+                    outbox: Mutex::new(None), outbox_loading: Mutex::new(()),
+                    guard: Mutex::new(None), guard_loading: Mutex::new(()),
+                    node_guard: Mutex::new(None), on_exposure: Mutex::new(None), download_limit: Mutex::new(None) })
     }
 
     /// A live run's tailing thread stops.
@@ -258,8 +298,11 @@ impl Viewer {
     /// The internal addresses no answer of this run may show; None for a run
     /// from before the guard.
     pub fn guard(&self) -> Result<Option<Arc<crate::exposure::Guard>>> {
-        let mut cached = self.guard.lock().unwrap();
-        if let Some(found) = cached.as_ref() {
+        if let Some(found) = self.guard.lock().unwrap().as_ref() {
+            return Ok(found.clone());
+        }
+        let _loading = self.guard_loading.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = self.guard.lock().unwrap().as_ref() {
             return Ok(found.clone());
         }
         let made = (|| -> Result<Option<Arc<crate::exposure::Guard>>> {
@@ -277,7 +320,7 @@ impl Viewer {
             Err(e) if matches!(e.kind, Kind::Corrupt | Kind::Io | Kind::Invalid) => Some(Arc::new(crate::exposure::Guard::new(Vec::<String>::new())?)),
             Err(e) => return Err(e),
         };
-        *cached = Some(found.clone());
+        *self.guard.lock().unwrap() = Some(found.clone());
         Ok(found)
     }
 
@@ -301,15 +344,20 @@ impl Viewer {
         let normalized = multiplet_spec::datasets::norm(path);
         if multiplet_archive::runfolder::hidden(&normalized) { return Err(archive_error(format!("not served: {normalized}"))); }
         self.with_archive(|a| {
-            let entry = a.require(path).map_err(spec_error)?;
             if listing {
-                let entries = match entry["kind"].as_str() {
-                    Some("dir") => Some(a.children(entry["path"].as_str().unwrap_or_default()).map_err(spec_error)?.into_iter()
-                        .filter(|e| !multiplet_archive::runfolder::hidden(e["path"].as_str().unwrap_or_default())).collect()),
-                    _ => None,
-                };
-                return json(&Listing { path: &entry["path"], kind: &entry["kind"], entries }, 200);
+                if let Some(entry) = a.reader.entry(path).map_err(spec_error)? {
+                    let kind = entry.get("kind").and_then(Json::as_str).unwrap_or("file");
+                    if kind != "dir" {
+                        let kind = Json::from(kind);
+                        return json(&Listing { path: entry.get("path").unwrap_or(&Json::Null), kind: &kind, entries: None::<Vec<Json>> }, 200);
+                    }
+                }
+                let entries: Vec<Json> = a.children(&normalized).map_err(spec_error)?.into_iter()
+                    .filter(|e| !multiplet_archive::runfolder::hidden(e["path"].as_str().unwrap_or_default()))
+                    .collect();
+                return json(&Listing { path: normalized.as_str(), kind: "dir", entries: Some(entries) }, 200);
             }
+            let entry = a.require(path).map_err(spec_error)?;
             if entry["kind"] != "file" { return json(&entry, 200); }
             serve_file(entry["path"].as_str().unwrap_or_default(), entry["name"].as_str().unwrap_or_default(), entry["size"].as_number(), full, &self.download_limit,
                 |n| a.reader.read(&entry, n.map(|n| n as u64)).map_err(spec_error))
@@ -317,11 +365,16 @@ impl Viewer {
     }
 
     fn metric_store(&self) -> Result<Arc<metrics::MetricStore>> {
-        let mut m = self.metrics.lock().unwrap();
-        if m.is_none() {
-            *m = Some(Arc::new(self.with_archive(metrics::MetricStore::from_archive)?));
+        if let Some(found) = self.metrics.lock().unwrap().as_ref() {
+            return Ok(Arc::clone(found));
         }
-        Ok(m.clone().unwrap())
+        let _loading = self.metrics_loading.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = self.metrics.lock().unwrap().as_ref() {
+            return Ok(Arc::clone(found));
+        }
+        let store = Arc::new(self.with_archive(metrics::MetricStore::from_archive)?);
+        *self.metrics.lock().unwrap() = Some(Arc::clone(&store));
+        Ok(store)
     }
 
     fn with_metrics<T>(&self, read: impl FnOnce(&metrics::MetricStore, f64) -> Result<T>) -> Result<T> {
@@ -363,19 +416,19 @@ impl Viewer {
         if let Some(run) = &self.live {
             return Ok(run.search_files(q, prefix, SEARCH_LIMIT, 4000, 1 << 20));
         }
-        let hits = self.with_archive(|a| a.grep(q, prefix, true, true).map_err(spec_error))?;
-        let mut out = vec![];
-        for (path, line, text) in hits {
-            if path.starts_with(".multiplet/") || path.starts_with("requests/") || path.starts_with("agents/")
-                || multiplet_archive::runfolder::hidden(&path) {
-                continue; // model calls and harness records are searched as calls
-            }
-            out.push(FileHit { path, line, text: text.chars().take(400).collect() });
-            if out.len() >= SEARCH_LIMIT {
-                break;
-            }
-        }
-        Ok(out)
+        let hits = self.with_archive(|a| {
+            a.grep_filtered(q, prefix, true, true, Some(SEARCH_LIMIT), |path| {
+                !(path.starts_with(".multiplet/")
+                    || path.starts_with("requests/")
+                    || path.starts_with("agents/")
+                    || multiplet_archive::runfolder::hidden(path))
+            })
+            .map_err(spec_error)
+        })?;
+        Ok(hits
+            .into_iter()
+            .map(|(path, line, text)| FileHit { path, line, text: text.chars().take(400).collect() })
+            .collect())
     }
 
     /// Return the archive's fleet outbox index, loading it lazily once.
@@ -383,16 +436,21 @@ impl Viewer {
         if self.live.is_some() {
             return Ok(crate::outbox_read::index_for(&self.path.join("outbox")));
         }
-        let mut found = self.outbox.lock().unwrap();
-        if found.is_none() {
-            let data = match self.with_archive(|a| a.read("outbox/log.jsonl").map_err(spec_error)) {
-                Ok(d) => d,
-                Err(e) if e.is(Kind::Corrupt) => vec![],
-                Err(e) => return Err(e),
-            };
-            *found = Some(Arc::new(crate::outbox_read::Index::from_data(data)));
+        if let Some(found) = self.outbox.lock().unwrap().as_ref() {
+            return Ok(Arc::clone(found));
         }
-        Ok(found.clone().unwrap())
+        let _loading = self.outbox_loading.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = self.outbox.lock().unwrap().as_ref() {
+            return Ok(Arc::clone(found));
+        }
+        let data = match self.with_archive(|a| a.read("outbox/log.jsonl").map_err(spec_error)) {
+            Ok(d) => d,
+            Err(e) if e.is(Kind::Corrupt) => vec![],
+            Err(e) => return Err(e),
+        };
+        let index = Arc::new(crate::outbox_read::Index::from_data(data));
+        *self.outbox.lock().unwrap() = Some(Arc::clone(&index));
+        Ok(index)
     }
 }
 
@@ -480,33 +538,35 @@ fn tiles(q: &Query, block_count: i128, chunk_count: i128, mut tile: impl FnMut(i
 }
 
 /// Dispatch one viewer API route.
-fn api(viewer: &Viewer, name: &str, q: &Query, gzip_ok: bool) -> Result<Reply> {
+fn api(viewer: &Viewer, name: &str, q: &Query, gzip_ok: bool) -> Result<ApiReply> {
     if let Some(run) = &viewer.live {
         if let Some(reply) = live_api(viewer, run, name, q, gzip_ok)? {
             return Ok(reply);
         }
     }
     let fm = || viewer.map.as_ref().ok_or_else(|| archive_error("no fleet map".into()));
-    let out = |v: Json| json(&v, 200);
+    let out = |v: Json| json(&v, 200).map(ApiReply::plain);
     match name {
         "live" => out(json!({"live":false})),
         "map/summary" => {
-            let bytes = &fm()?.summary_bytes;
-            let body = if gzip_ok { gzip(bytes, 6)? } else { bytes.clone() };
-            Ok(Reply { status: 200, body, content_type: "application/json".into(), headers: vec![], compressed: gzip_ok })
+            let body = fm()?.summary_bytes.clone();
+            Ok(ApiReply::gzip_after(
+                Reply { status: 200, body, content_type: "application/json".into(), headers: vec![], compressed: false },
+                gzip_ok.then_some(6),
+            ))
         }
         "map/texture" => {
             let map = fm()?;
-            texture(q, map.n, map.cell(), |level| map.texture(level))
+            texture(q, map.n, map.cell(), |level| map.texture(level)).map(ApiReply::plain)
         }
-        "metrics" => viewer.with_metrics(|store, t0| json(&store.report(t0, true), 200)),
+        "metrics" => viewer.with_metrics(|store, t0| json(&store.report(t0, true), 200)).map(ApiReply::plain),
         "metrics/series" => {
             let metric = q.get("metric").map_or("", String::as_str);
-            viewer.with_metrics(|store, t0| json(&store.series(metric, t0, None), 200))
+            viewer.with_metrics(|store, t0| json(&store.series(metric, t0, None), 200)).map(ApiReply::plain)
         }
         "metrics/recent" => {
             let limit = number_i(q, "limit", 50)?.clamp(1, 500) as usize;
-            viewer.with_metrics(|store, t0| json(&store.recent(t0, limit), 200))
+            viewer.with_metrics(|store, t0| json(&store.recent(t0, limit), 200)).map(ApiReply::plain)
         }
         "map/tiles" => {
             let labels = text(q, "labels") == Some("1");
@@ -514,26 +574,27 @@ fn api(viewer: &Viewer, name: &str, q: &Query, gzip_ok: bool) -> Result<Reply> {
             let pairs = tile_pairs(q, map.meta.blocks, map.meta.chunks)?;
             let tiles = map.tiles_bytes(&pairs, labels)?;
             let body = [&b"{\"tiles\":["[..], &tiles.join(&b","[..]), b"]}"].concat();
-            Ok(Reply { status: 200, body, content_type: "application/json".into(), headers: vec![], compressed: false })
+            Ok(ApiReply::plain(Reply { status: 200, body, content_type: "application/json".into(), headers: vec![], compressed: false }))
         }
         "map/lines" => {
             let since = number_i(q, "since", 0)?.max(0) as usize;
             let body = fm()?.lines_bytes(since)?;
-            let compressed = since == 0 && gzip_ok;
-            let body = if compressed { gzip(&body, 6)? } else { body };
-            Ok(Reply { status: 200, body, content_type: "application/octet-stream".into(), headers: vec![], compressed })
+            Ok(ApiReply::gzip_after(
+                Reply { status: 200, body, content_type: "application/octet-stream".into(), headers: vec![], compressed: false },
+                (since == 0 && gzip_ok).then_some(6),
+            ))
         }
         "map/agent" => match fm()?.agent_bytes(text(q, "id").unwrap_or_default())? {
-            Some(body) => Ok(Reply { status: 200, body, content_type: "application/json".into(), headers: vec![], compressed: false }),
-            None => { json(&json!({"error":"no such agent"}), 404) }
+            Some(body) => Ok(ApiReply::plain(Reply { status: 200, body, content_type: "application/json".into(), headers: vec![], compressed: false })),
+            None => json(&json!({"error":"no such agent"}), 404).map(ApiReply::plain),
         },
-        "map/matrix" => Ok(Reply { status: 200, body: fm()?.matrix_bytes()?.unwrap_or_else(|| b"{}".to_vec()),
-                                   content_type: "application/json".into(), headers: vec![], compressed: false }),
-        "map/messages" => json(&fm()?.messages(&fleetmap::MessageQuery::read(q)?)?, 200),
+        "map/matrix" => Ok(ApiReply::plain(Reply { status: 200, body: fm()?.matrix_bytes()?.unwrap_or_else(|| b"{}".to_vec()),
+                                   content_type: "application/json".into(), headers: vec![], compressed: false })),
+        "map/messages" => json(&fm()?.messages(&fleetmap::MessageQuery::read(q)?)?, 200).map(ApiReply::plain),
         "map/transcript" => {
             let agent = text(q, "agent").unwrap_or_default();
             if fm()?.position(agent).is_none() {
-                return json(&json!({"error":"no such agent"}), 404);
+                return json(&json!({"error":"no such agent"}), 404).map(ApiReply::plain);
             }
             let seq = |key: &str| q.get(key).filter(|v| !v.is_empty()).map(|_| number_i(q, key, 0)).transpose();
             let window = viewer.call_window(number_f(q, "t0")?, number_f(q, "t1")?, seq("seq0")?, seq("seq1")?)?;
@@ -541,15 +602,15 @@ fn api(viewer: &Viewer, name: &str, q: &Query, gzip_ok: bool) -> Result<Reply> {
                 json(&archive.transcript(agent, window, Brief::read).map_err(spec_error)?, 200)
             } else {
                 json(&archive.transcript(agent, window, multiplet_spec::json::parse).map_err(spec_error)?, 200)
-            })
+            }).map(ApiReply::plain)
         }
-        "ls" | "file" => viewer.path_reply(text(q, "path").unwrap_or_default(), name == "ls", text(q, "full") == Some("1")),
+        "ls" | "file" => viewer.path_reply(text(q, "path").unwrap_or_default(), name == "ls", text(q, "full") == Some("1")).map(ApiReply::plain),
         "outbox" | "outbox/request" => {
             let index = viewer.outbox_index()?;
-            let failed = |e: crate::outbox_read::OutboxFailure| -> Result<Reply> {
+            let failed = |e: crate::outbox_read::OutboxFailure| -> Result<ApiReply> {
                 match e {
                     crate::outbox_read::OutboxFailure::Outbox(e) => {
-                        json(&json!({"error":e.message}), 400)
+                        json(&json!({"error":e.message}), 400).map(ApiReply::plain)
                     }
                     crate::outbox_read::OutboxFailure::Other(e) => Err(Error::other(format!("{e:?}"))),
                 }
@@ -566,21 +627,21 @@ fn api(viewer: &Viewer, name: &str, q: &Query, gzip_ok: bool) -> Result<Reply> {
         "search" => {
             let needle = text(q, "q").unwrap_or_default().trim();
             if needle.chars().count() < 3 {
-                return json(&json!({"error":"search for at least three characters"}), 400);
+                return json(&json!({"error":"search for at least three characters"}), 400).map(ApiReply::plain);
             }
             let calls = viewer.search_calls(needle, text(q, "agent").filter(|a| !a.is_empty()))?;
             let files = viewer.search_files(needle, text(q, "path").unwrap_or_default())?;
             #[derive(Serialize)]
             struct Search<'a> { q: &'a str, calls: Vec<CallHit>, files: Vec<FileHit> }
-            json(&Search { q: needle, calls, files }, 200)
+            json(&Search { q: needle, calls, files }, 200).map(ApiReply::plain)
         }
-        _ => { json(&json!({"error":"unknown"}), 404) }
+        _ => json(&json!({"error":"unknown"}), 404).map(ApiReply::plain),
     }
 }
 
 /// The routes a live run answers from its run (viewapi's ``viewer.live`` branches and its
 /// map read under the run's lock, ``Locked``); None for the routes shared with a version.
-fn live_api(viewer: &Viewer, run: &Arc<live_run::LiveRun>, name: &str, q: &Query, gzip_ok: bool) -> Result<Option<Reply>> {
+fn live_api(viewer: &Viewer, run: &Arc<live_run::LiveRun>, name: &str, q: &Query, gzip_ok: bool) -> Result<Option<ApiReply>> {
     let bin = |body: Vec<u8>, kind: &str, headers: Vec<(String, String)>| Reply { status: 200, body, content_type: kind.into(), headers, compressed: false };
     if name == "live" {
         let since = number_i(q, "since", 0)?;
@@ -589,19 +650,56 @@ fn live_api(viewer: &Viewer, run: &Arc<live_run::LiveRun>, name: &str, q: &Query
         let admitted = wait > 0.0 && WAITING.try_update(SeqCst, SeqCst, |n| (n < MAX_WAITING).then_some(n + 1)).is_ok();
         let answer = run.poll(since, if admitted { wait } else { 0.0 });
         if admitted { WAITING.fetch_sub(1, SeqCst); }
-        return json(&answer, 200).map(Some);
+        return json(&answer, 200).map(ApiReply::plain).map(Some);
     }
     if name == "map/summary" {
         let raw = run.summary_bytes(live_run::SUMMARY_WAIT)?;
         if !gzip_ok {
-            return Ok(Some(bin(raw.to_vec(), "application/json", vec![])));
+            return Ok(Some(ApiReply::plain(bin(raw.to_vec(), "application/json", vec![]))));
         }
-        let mut cached = viewer.live_gz.lock().unwrap();
-        if !cached.as_ref().is_some_and(|(r, _)| Arc::ptr_eq(r, &raw)) {
-            *cached = Some((raw.clone(), gzip(&raw, 5)?));
+        let guard = viewer.guard()?;
+        let node = viewer.node_guard.lock().unwrap().clone();
+        let cached_gz = {
+            let cached = viewer.live_gz.lock().unwrap();
+            match cached.as_ref() {
+                Some(entry) if Arc::ptr_eq(&entry.raw, &raw) => {
+                    let already_checked = guard.is_none()
+                        || (entry.guard.as_ref().zip(guard.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+                            && same_node_guard(&entry.node, &node));
+                    if already_checked {
+                        return Ok(Some(ApiReply::pre_checked(Reply {
+                            status: 200,
+                            body: entry.gz.clone(),
+                            content_type: "application/json".into(),
+                            headers: vec![],
+                            compressed: true,
+                        })));
+                    }
+                    Some(entry.gz.clone())
+                }
+                _ => None,
+            }
+        };
+        if let Some(refused) = check_exposure_with(viewer, &guard, &node, &raw, name, q)? {
+            return Ok(Some(ApiReply::pre_checked(refused)));
         }
-        let body = cached.as_ref().unwrap().1.clone();
-        return Ok(Some(Reply { status: 200, body, content_type: "application/json".into(), headers: vec![], compressed: true }));
+        let gz = match cached_gz {
+            Some(gz) => gz,
+            None => gzip(&raw, 5)?,
+        };
+        *viewer.live_gz.lock().unwrap() = Some(LiveGzCache {
+            raw,
+            gz: gz.clone(),
+            guard,
+            node,
+        });
+        return Ok(Some(ApiReply::pre_checked(Reply {
+            status: 200,
+            body: gz,
+            content_type: "application/json".into(),
+            headers: vec![],
+            compressed: true,
+        })));
     }
     if name == "map/transcript" {
         let agent = text(q, "agent").unwrap_or_default();
@@ -611,13 +709,13 @@ fn live_api(viewer: &Viewer, run: &Arc<live_run::LiveRun>, name: &str, q: &Query
             map.by.contains_key(agent)
         };
         if !known {
-            return json(&json!({"error":"no such agent"}), 404).map(Some);
+            return json(&json!({"error":"no such agent"}), 404).map(ApiReply::plain).map(Some);
         }
         let seq = |k: &str| q.get(k).filter(|v| !v.is_empty()).map(|_| number_i(q, k, 0)).transpose();
         let records = run.transcript(agent, number_f(q, "t0")?, number_f(q, "t1")?, seq("seq0")?, seq("seq1")?, MAX_CALLS as usize)?;
         return if text(q, "brief") == Some("1") {
             json(&records.into_iter().map(Brief::live).collect::<Vec<_>>(), 200)
-        } else { json(&records, 200) }.map(Some);
+        } else { json(&records, 200) }.map(ApiReply::plain).map(Some);
     }
     if !matches!(name, "map/texture" | "map/tiles" | "map/lines" | "map/agent" | "map/matrix" | "map/messages") {
         return Ok(None);
@@ -639,7 +737,7 @@ fn live_api(viewer: &Viewer, run: &Arc<live_run::LiveRun>, name: &str, q: &Query
         "map/matrix" => bin(m.live_matrix_bytes()?, "application/json", vec![]),
         _ => json(&m.live_messages(&fleetmap::MessageQuery::read(q)?)?, 200)?,
     };
-    Ok(Some(reply))
+    Ok(Some(ApiReply::plain(reply)))
 }
 
 /// One viewer API request, refused (500) when it
@@ -664,43 +762,67 @@ pub fn respond(viewer: &Viewer, name: &str, q: &Query, gzip_ok: bool) -> Result<
     Ok(reply)
 }
 
-fn checked(viewer: &Viewer, name: &str, q: &Query, result: Result<Reply>) -> Result<Reply> {
-    let reply = match result {
+fn check_exposure_with(
+    viewer: &Viewer,
+    guard: &Option<Arc<crate::exposure::Guard>>,
+    node: &Option<ResponseGuard>,
+    body: &[u8],
+    name: &str,
+    q: &Query,
+) -> Result<Option<Reply>> {
+    let Some(guard) = guard else { return Ok(None) };
+    let label = ["path", "agent", "id"].iter().find_map(|k| text(q, k).filter(|v| !v.is_empty()));
+    let source = match label { Some(l) => format!("view api/{name} {l}"), None => format!("view api/{name}") };
+    let checked = guard.check_bytes(body, &source)
+        .and_then(|()| node.as_ref().map_or(Ok(()), |check| check(body, &source)));
+    match checked {
+        Ok(()) => Ok(None),
+        Err(e) if e.is(Kind::InternalAddress) => {
+            if let Some(cb) = viewer.on_exposure.lock().unwrap().as_ref() {
+                let _ = cb(&source);
+            }
+            Ok(Some(json(&json!({"error":"internal_address", "message":format!("{e}: refused, and the operator alerted")}), 500)?))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn checked(viewer: &Viewer, name: &str, q: &Query, result: Result<ApiReply>) -> Result<Reply> {
+    let api_reply = match result {
         Ok(r) => r,
         Err(e) if e.is(Kind::Pending) => {
             // a live run still opening: the page retries
             let mut r = json(&json!({"error":e.to_string(), "retry_after":RETRY_AFTER}), 503)?;
             r.headers.push(("Retry-After".into(), RETRY_AFTER.to_string()));
-            r
+            ApiReply::plain(r)
         }
         Err(e) if matches!(e.kind, Kind::Corrupt | Kind::NotFound | Kind::Invalid) => {
-            json(&json!({"error":e.to_string().trim_matches(|c| c == '\'' || c == '"').to_string()}), 404)?
+            ApiReply::plain(json(&json!({"error":e.to_string().trim_matches(|c| c == '\'' || c == '"').to_string()}), 404)?)
         }
         Err(e) => return Err(e),
     };
-    let Some(guard) = viewer.guard()? else { return Ok(reply) };
-    let body = if reply.compressed {
-        let mut out = vec![];
-        std::io::Read::read_to_end(&mut flate2::read::MultiGzDecoder::new(&reply.body[..]), &mut out).map_err(|e| Error::os(&e, None))?;
-        std::borrow::Cow::Owned(out)
-    } else {
-        std::borrow::Cow::Borrowed(reply.body.as_slice())
-    };
-    let label = ["path", "agent", "id"].iter().find_map(|k| text(q, k).filter(|v| !v.is_empty()));
-    let source = match label { Some(l) => format!("view api/{name} {l}"), None => format!("view api/{name}") };
-    let node = viewer.node_guard.lock().unwrap().clone();
-    let checked = guard.check_bytes(&body, &source)
-        .and_then(|()| node.map_or(Ok(()), |check| check(&body, &source)));
-    match checked {
-        Ok(()) => Ok(reply),
-        Err(e) if e.is(Kind::InternalAddress) => {
-            if let Some(cb) = viewer.on_exposure.lock().unwrap().as_ref() {
-                let _ = cb(&source);
+    let mut reply = api_reply.reply;
+    if !api_reply.pre_checked {
+        let guard = viewer.guard()?;
+        if guard.is_some() {
+            let body = if reply.compressed {
+                let mut out = vec![];
+                std::io::Read::read_to_end(&mut flate2::read::MultiGzDecoder::new(&reply.body[..]), &mut out).map_err(|e| Error::os(&e, None))?;
+                std::borrow::Cow::Owned(out)
+            } else {
+                std::borrow::Cow::Borrowed(reply.body.as_slice())
+            };
+            let node = viewer.node_guard.lock().unwrap().clone();
+            if let Some(refused) = check_exposure_with(viewer, &guard, &node, &body, name, q)? {
+                return Ok(refused);
             }
-            json(&json!({"error":"internal_address", "message":format!("{e}: refused, and the operator alerted")}), 500)
         }
-        Err(e) => Err(e),
     }
+    if let Some(level) = api_reply.gzip_level {
+        reply.body = gzip(&reply.body, level)?;
+        reply.compressed = true;
+    }
+    Ok(reply)
 }
 
 
@@ -765,5 +887,38 @@ mod index_tests {
         let file = body["files"].as_array().unwrap().iter().find(|file| file["path"] == "sample").unwrap();
         assert_eq!(keys(file), ["path", "line", "text"]);
         assert_eq!(file, &json!({"path":"sample", "line":1, "text":"hello needle"}));
+
+        // Listing dir, file, and missing path preserves exact JSON response & error shape.
+        let root_ls = respond(&viewer, "ls", &Query::new(), false).unwrap();
+        assert_eq!(root_ls.status, 200);
+        let root_json: Json = serde_json::from_slice(&root_ls.body).unwrap();
+        assert_eq!(root_json["path"], "");
+        assert_eq!(root_json["kind"], "dir");
+        assert!(root_json["entries"].as_array().unwrap().iter().any(|e| e["path"] == "sample"));
+
+        let file_ls = respond(&viewer, "ls", &[("path".into(), "sample".into())].into(), false).unwrap();
+        assert_eq!(file_ls.status, 200);
+        let file_json: Json = serde_json::from_slice(&file_ls.body).unwrap();
+        assert_eq!(file_json, json!({"path":"sample","kind":"file"}));
+
+        let missing_ls = respond(&viewer, "ls", &[("path".into(), "no-such-file".into())].into(), false).unwrap();
+        assert_eq!(missing_ls.status, 404);
+        let missing_json: Json = serde_json::from_slice(&missing_ls.body).unwrap();
+        assert_eq!(missing_json, json!({"error":"no such path in the archive: no-such-file"}));
+
+        // Gzipped map/summary and map/lines check exposure before compressing and return valid gzip when clean.
+        let gz_summary = respond(&viewer, "map/summary", &Query::new(), true).unwrap();
+        assert_eq!(gz_summary.status, 200);
+        assert!(gz_summary.compressed);
+        let mut plain = vec![];
+        std::io::Read::read_to_end(&mut flate2::read::MultiGzDecoder::new(&gz_summary.body[..]), &mut plain).unwrap();
+        assert_eq!(plain, viewer.map.as_ref().unwrap().summary_bytes);
+
+        let gz_lines = respond(&viewer, "map/lines", &Query::new(), true).unwrap();
+        assert_eq!(gz_lines.status, 200);
+        assert!(gz_lines.compressed);
+        let mut plain_lines = vec![];
+        std::io::Read::read_to_end(&mut flate2::read::MultiGzDecoder::new(&gz_lines.body[..]), &mut plain_lines).unwrap();
+        assert_eq!(plain_lines, viewer.map.as_ref().unwrap().lines_bytes(0).unwrap());
     }
 }
