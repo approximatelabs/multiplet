@@ -850,7 +850,7 @@ impl LiveRun {
                 use std::io::BufRead;
                 for raw in std::io::BufReader::new(f).split(b'\n') {
                     let Ok(raw) = raw else { break };
-                    let Ok(entry) = codec::record::<calls::JournalReply>(&raw).map(Option::unwrap_or_default) else { break };
+                    let Ok(entry) = codec::record::<calls::JournalReply>(&raw).map(Option::unwrap_or_default) else { continue };
                     if let Some(c) = entry.clock_ms.filter(|c| *c != 0.0) {
                         first.push(c / 1000.0);
                         break;
@@ -859,7 +859,12 @@ impl LiveRun {
             }
             listings.insert(aid.clone(), listing);
         }
-        let t0 = if first.is_empty() { now_s() } else { first.iter().copied().fold(f64::INFINITY, f64::min) };
+        let run_rec = self.run_record();
+        let t0 = if first.is_empty() {
+            run_rec.created.as_f64().filter(|t| t.is_finite() && *t > 0.0).unwrap_or_else(now_s)
+        } else {
+            first.iter().copied().fold(f64::INFINITY, f64::min)
+        };
         let written = self.walk_volumes(tailer, true)?;
         let mut queue: Vec<(f64, String, String)> = listings.iter().flat_map(|(aid, l)| l.iter()
             .flat_map(move |(requests, _)| requests.iter().map(move |(stem, mtime)| (*mtime, aid.clone(), stem.clone())))).collect();
@@ -867,7 +872,7 @@ impl LiveRun {
         {
             let mut inner = self.inner();
             inner.prices = prices;
-            let mut map = MapBuilder::live(&rows, t0, self.run_record(), written);
+            let mut map = MapBuilder::live(&rows, t0, run_rec, written);
             let last = queue.iter().map(|q| q.0).fold(t0, f64::max) - t0;
             let live = map.live.as_mut().unwrap();
             while live.h < last.min(live.now() + 60.0) { live.h *= 2.0; }

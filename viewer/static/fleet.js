@@ -243,6 +243,7 @@ function fleet(main, _parts, params) {
     const rH = view.rowH, mid = rH / 2;
     const heavy = Math.max(1, Math.min(4, rH * 0.36));
     const text = rH >= TEXT_ROW && c1 - c0 < TEXT_CHUNKS;
+    if (text) F.beginTranscriptPass();
     x.font = "11px 'IBM Plex Mono', monospace"; x.textBaseline = "middle";
     const tickH = Math.max(2, Math.min(10, rH * 0.7)), recent = recentSpan();
     // Smoothly ramp row luminance, tool tone, and center guide hairlines from the texture's
@@ -362,7 +363,7 @@ function fleet(main, _parts, params) {
     const cw = Math.max(6.6, x.measureText("M").width), lh = 14, top = y + 26, maxLines = Math.floor((rH - 34) / lh);
     if (maxLines < 1) return;
     for (let c = c0; c <= c1; c++) {
-      const d = F.slice(a, c); if (!d) continue;
+      const d = F.slice(a, c); if (!d || !d.cs.length) continue;
       const calls = F.transcript(a, c, redraw);
       if (!calls || typeof calls === "string") {
         if (d.cs.length) {
@@ -1178,20 +1179,25 @@ function fleetData() {
       i = j + 1;
     }
   };
-  // the texture asked for beside the summary (app.js), taken once: every band of its level
-  if (TEX_PREFETCH && M.levels.includes(TEX_PREFETCH.level)) {
-    const L = TEX_PREFETCH.level, horizon = F.TD, bandsN = Math.ceil(n / BAND);
-    TEX_PREFETCH.body.then(buf => {
-      for (let b = 0; b < bandsN; b++) banding.delete(L + ":" + b);
-      if (!buf || buf.byteLength !== C * L * n || horizon !== F.TD) { F.redraw(); return; }  // asked for again as the view needs it
-      const all = new Uint8Array(buf);
-      bands[L] = bands[L] || {};
-      for (let b = 0; b < bandsN; b++) if (!bands[L][b]) bands[L][b] = all.subarray(b * BAND * C * L, Math.min(all.length, (b + 1) * BAND * C * L));
-      for (const key in canvases) if (key.startsWith(L + ":")) delete canvases[key];  // painted again from all bands
-      F.redraw();
-    });
-    for (let b = 0; b < bandsN; b++) banding.add(L + ":" + b);
+  // the textures asked for beside the summary (app.js), taken once: every band of each level
+  if (TEX_PREFETCH) {
+    const list = Array.isArray(TEX_PREFETCH) ? TEX_PREFETCH : [TEX_PREFETCH];
     TEX_PREFETCH = null;
+    const horizon = F.TD, bandsN = Math.ceil(n / BAND);
+    for (const item of list) {
+      if (!item || !M.levels.includes(item.level)) continue;
+      const L = item.level;
+      for (let b = 0; b < bandsN; b++) banding.add(L + ":" + b);
+      item.body.then(buf => {
+        for (let b = 0; b < bandsN; b++) banding.delete(L + ":" + b);
+        if (!buf || buf.byteLength !== C * L * n || horizon !== F.TD) { F.redraw(); return; }  // asked for again as the view needs it
+        const all = new Uint8Array(buf);
+        bands[L] = bands[L] || {};
+        for (let b = 0; b < bandsN; b++) if (!bands[L][b]) bands[L][b] = all.subarray(b * BAND * C * L, Math.min(all.length, (b + 1) * BAND * C * L));
+        for (const key in canvases) if (key.startsWith(L + ":")) delete canvases[key];  // painted again from all bands
+        F.redraw();
+      });
+    }
   }
   // what the finest loaded texture says about agent a around t
   F.cellAt = (a, t) => {
@@ -1392,41 +1398,64 @@ function fleetData() {
   F.loadLines(() => F.redraw());
 
   // ---- transcripts for deep zoom: per agent and chunk, coloured blocks of text per call ----
-  const texts = new Map(), textsStale = new Set(), textsRetry = new Map();
-  F.transcript = (a, c, ready) => {
-    const k = a + ":" + c;
-    if (!texts.has(k) || (textsStale.has(k) && !textsLoading.has(k))) {
-      if (!texts.has(k)) texts.set(k, null);
-      textsLoading.add(k); textsStale.delete(k);
+  // Debounce and bound concurrent fetches so wheel-zooming past dozens of rows does not
+  // fire a thundering herd for agents that already scrolled off screen.
+  const TEXT_CONCURRENCY = 6;
+  const texts = new Map(), textsStale = new Set(), textsRetry = new Map(), textsLoading = new Set();
+  const textsQueued = new Map();
+  let textsPass = 0, textsTimer = null, textsReady = () => F.redraw();
+  F.beginTranscriptPass = () => { textsPass += 1; };
+  function pumpTranscripts() {
+    while (textsLoading.size < TEXT_CONCURRENCY && textsQueued.size) {
+      let pickKey = null, pickVal = null;
+      for (const [k, v] of textsQueued) {
+        if (v.pass !== textsPass) { textsQueued.delete(k); continue; }
+        pickKey = k; pickVal = v; break;
+      }
+      if (!pickKey) break;
+      textsQueued.delete(pickKey);
+      const { a, c } = pickVal;
+      textsLoading.add(pickKey); textsStale.delete(pickKey);
       const t0 = c ? c * M.chunk : -1e9, t1 = c < F.chunks - 1 ? (c + 1) * M.chunk : 1e12;
       api(`map/transcript?agent=${encodeURIComponent(F.ids[a])}&t0=${t0}&t1=${t1}&brief=1`).then(calls => {
         const out = new Map();
         calls.forEach((call, i) => { if (call.at - RUN.run.t0 < t1) out.set(call.seq, blocks(call, calls[i + 1])); });
-        texts.set(k, out); textsLoading.delete(k); textsRetry.delete(k);
+        texts.set(pickKey, out); textsLoading.delete(pickKey); textsRetry.delete(pickKey);
         while (texts.size > 64) texts.delete(texts.keys().next().value);
-        ready();
+        textsReady();
+        pumpTranscripts();
       }).catch(e => {
-        textsLoading.delete(k);
+        textsLoading.delete(pickKey);
         const retryable = e && (e.status === 0 || e.status === 429 || e.status === 502 || e.status === 503 || e.status === 504);
         if (retryable) {
-          const tries = (textsRetry.get(k) || 0) + 1;
-          textsRetry.set(k, tries);
+          const tries = (textsRetry.get(pickKey) || 0) + 1;
+          textsRetry.set(pickKey, tries);
           const waitMs = Math.min(15000, Math.max(2000, (e.retryAfter || 3) * 1000));
-          texts.set(k, e.status === 503 ? "loading run index from archive…" : "retrying transcript…");
-          ready();
+          texts.set(pickKey, e.status === 503 ? "loading run index from archive…" : "retrying transcript…");
+          textsReady();
           setTimeout(() => {
-            if (typeof texts.get(k) === "string") texts.delete(k);
-            ready();
+            if (typeof texts.get(pickKey) === "string") texts.delete(pickKey);
+            textsReady();
           }, waitMs);
         } else {
-          texts.set(k, `transcript unavailable (${(e && e.message) || "error"})`);
-          ready();
+          texts.set(pickKey, `transcript unavailable (${(e && e.message) || "error"})`);
+          textsReady();
         }
+        pumpTranscripts();
       });
     }
-    return texts.get(k);
+  }
+  F.transcript = (a, c, ready) => {
+    const k = a + ":" + c;
+    textsReady = ready;
+    const val = texts.get(k);
+    const need = (val == null || textsStale.has(k)) && !textsLoading.has(k);
+    if (need) {
+      textsQueued.set(k, { a, c, pass: textsPass });
+      if (!textsTimer) textsTimer = setTimeout(() => { textsTimer = null; pumpTranscripts(); }, 50);
+    }
+    return val ?? null;
   };
-  const textsLoading = new Set();
   F.detail = agentDetail;
 
   // a poll of a live run: refetch what changed (dirty tiles, the newest texture columns)

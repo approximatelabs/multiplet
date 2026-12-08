@@ -199,7 +199,9 @@ impl Viewer {
         let archive = Arc::new(archive);
         let source = archive.clone();
         let read: fleetmap::Read = Box::new(move |p| source.read_optional(p).map_err(spec_error));
-        let map = open_map(&archive, read)?;
+        let batch_source = archive.clone();
+        let read_many: fleetmap::ReadMany = Box::new(move |paths| batch_source.read_many_optional(paths).map_err(spec_error));
+        let map = open_map(&archive, read)?.with_read_many(read_many);
         Ok(Viewer { comparisons: Vec::new(), path, archive: Some(archive), map: Some(map), live: None, live_gz: Mutex::new(None),
                     metrics: Mutex::new(None), outbox: Mutex::new(None),
                     guard: Mutex::new(None), node_guard: Mutex::new(None), on_exposure: Mutex::new(None), download_limit: Mutex::new(None) })
@@ -443,8 +445,8 @@ fn texture<T: AsRef<[u8]>>(q: &Query, agents: usize, cell: usize, read: impl FnO
         headers: vec![("X-Level".into(), level.to_string()), header], compressed: false })
 }
 
-/// ``map/tiles``: the asked blocks' tiles over chunks ``c0..=c1`` (at most MAX_TILES), each from ``tile(b, c)``.
-fn tiles(q: &Query, block_count: i128, chunk_count: i128, mut tile: impl FnMut(i128, i128) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+/// Parse `(block, chunk)` pairs requested by `map/tiles` (at most `MAX_TILES`).
+fn tile_pairs(q: &Query, block_count: i128, chunk_count: i128) -> Result<Vec<(i128, i128)>> {
     let mut blocks: Vec<i128> = vec![];
     for b in text(q, "blocks").unwrap_or_default().split(',') {
         let b = b.trim();
@@ -454,12 +456,22 @@ fn tiles(q: &Query, block_count: i128, chunk_count: i128, mut tile: impl FnMut(i
         }
     }
     let (c0, c1) = (number_i(q, "c0", 0)?.max(0), number_i(q, "c1", 0)?.min(chunk_count - 1));
-    let mut tiles = vec![];
+    let mut pairs = vec![];
     'pairs: for b in blocks.iter().take(MAX_TILES) {
         for c in c0..=c1 {
-            if tiles.len() >= MAX_TILES { break 'pairs; }
-            tiles.push(tile(*b, c)?);
+            if pairs.len() >= MAX_TILES { break 'pairs; }
+            pairs.push((*b, c));
         }
+    }
+    Ok(pairs)
+}
+
+/// ``map/tiles``: the asked blocks' tiles over chunks ``c0..=c1`` (at most MAX_TILES), each from ``tile(b, c)``.
+fn tiles(q: &Query, block_count: i128, chunk_count: i128, mut tile: impl FnMut(i128, i128) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+    let pairs = tile_pairs(q, block_count, chunk_count)?;
+    let mut tiles = Vec::with_capacity(pairs.len());
+    for (b, c) in pairs {
+        tiles.push(tile(b, c)?);
     }
     Ok([&b"{\"tiles\":["[..], &tiles.join(&b","[..]), b"]}"].concat())
 }
@@ -495,7 +507,10 @@ fn api(viewer: &Viewer, name: &str, q: &Query, gzip_ok: bool) -> Result<Reply> {
         }
         "map/tiles" => {
             let labels = text(q, "labels") == Some("1");
-            let body = tiles(q, fm()?.meta.blocks, fm()?.meta.chunks, |b, c| fm()?.tile_bytes(b, c, labels))?;
+            let map = fm()?;
+            let pairs = tile_pairs(q, map.meta.blocks, map.meta.chunks)?;
+            let tiles = map.tiles_bytes(&pairs, labels)?;
+            let body = [&b"{\"tiles\":["[..], &tiles.join(&b","[..]), b"]}"].concat();
             Ok(Reply { status: 200, body, content_type: "application/json".into(), headers: vec![], compressed: false })
         }
         "map/lines" => {

@@ -918,16 +918,20 @@ const RETRYABLE = status => status === 0 || status === 429 || status === 502 || 
 let loadTries = 0;
 // The fleet map's first frame needs the summary and the whole fleet's activity texture;
 // asked for one after the other they cost a round trip more (through the console, the
-// slowest part of opening a run). So the texture at a middle level is asked for beside
-// the summary; fleet.js takes it (once) and finer levels follow as the view needs them.
-const PREFETCH_LEVEL = 1024;
+// slowest part of opening a run). Prefetch both the coarse level (4× smaller, paints
+// first almost immediately) and the middle level beside the summary so the visual comes
+// in right away and sharpens seamlessly.
+const PREFETCH_LEVELS = [256, 1024];
 let TEX_PREFETCH = null, LINES_PREFETCH = null;
 function loadRun() {
   const main = $("#main"), started = performance.now();
   const page = location.hash.replace(/^#\/?/, "").split(/[/?]/)[0];
-  if (!TEX_PREFETCH && (!page || page === "fleet" || page === "replay"))
-    TEX_PREFETCH = { level: PREFETCH_LEVEL, body: fetch(`${API}map/texture?level=${PREFETCH_LEVEL}`).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null)
-      .then(buf => { if (!buf) TEX_PREFETCH = null; return buf; }) };  // a run still opening: ask again with the summary
+  if (!TEX_PREFETCH && (!page || page === "fleet" || page === "replay")) {
+    TEX_PREFETCH = PREFETCH_LEVELS.map(level => ({
+      level,
+      body: fetch(`${API}map/texture?level=${level}`).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null),
+    }));
+  }
   // and the message lines, for the same reason (fleet.js takes the answer, whatever it is)
   if (!LINES_PREFETCH && (!page || page === "fleet" || page === "replay")) LINES_PREFETCH = fetch(`${API}map/lines?since=0`);
   const ticker = setInterval(() => {  // a slow first answer: say how long it has been

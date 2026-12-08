@@ -13,8 +13,10 @@ pub const ROOT: &str = ".multiplet/derived/map";
 /// The packed map's derivation this module reads as current.
 pub const DERIVATION: i128 = 3;
 pub const LINES_MAGIC: &[u8; 4] = b"MPL1";
+const TILE_CACHE: usize = 512;
 
 pub type Read = Box<dyn Fn(&str) -> Result<Option<Vec<u8>>> + Send + Sync>;
+pub type ReadMany = Box<dyn Fn(&[String]) -> Result<HashMap<String, Vec<u8>>> + Send + Sync>;
 
 /// The fleet map layout. Saved summaries serve their original bytes, so the reader
 /// only decodes fields needed to locate tiles and message pages.
@@ -179,12 +181,15 @@ impl<'a> MessageQuery<'a> {
 /// A fleet map read through ``read``.
 pub struct FleetMap {
     read: Read,
+    read_many: Option<ReadMany>,
     pub summary_bytes: Vec<u8>,
     pub t0: f64,
     pub meta: MapMeta,
     pub n: usize,
     pub index: Vec<String>,
     textures: Mutex<HashMap<i128, Arc<[u8]>>>,
+    tile_cache: Mutex<indexmap::IndexMap<(i128, i128), Option<Arc<[u8]>>>>,
+    label_cache: Mutex<indexmap::IndexMap<(i128, i128), Option<Arc<[u8]>>>>,
     messages: Mutex<VecDeque<(usize, Arc<[Json]>)>>,
     lines: Mutex<Option<Vec<u8>>>,
 }
@@ -197,8 +202,25 @@ impl FleetMap {
         let map = summary.get("map").ok_or_else(|| Error::not_found("missing field `map`"))?;
         let index: Vec<_> = Vec::<Id>::deserialize(&summary["agents"]).map_err(invalid)?.into_iter().map(|a| a.id).collect();
         let start = Option::<Started>::deserialize(&summary["run"]).map_err(invalid)?.and_then(|r| r.t0);
-        Ok(FleetMap { read, summary_bytes, t0: start.unwrap_or_default(), meta: MapMeta::deserialize(map).unwrap_or_default(),
-                      n: index.len(), index, textures: Mutex::new(HashMap::new()), messages: Mutex::new(VecDeque::new()), lines: Mutex::new(None) })
+        Ok(FleetMap {
+            read,
+            read_many: None,
+            summary_bytes,
+            t0: start.unwrap_or_default(),
+            meta: MapMeta::deserialize(map).unwrap_or_default(),
+            n: index.len(),
+            index,
+            textures: Mutex::new(HashMap::new()),
+            tile_cache: Mutex::new(indexmap::IndexMap::new()),
+            label_cache: Mutex::new(indexmap::IndexMap::new()),
+            messages: Mutex::new(VecDeque::new()),
+            lines: Mutex::new(None),
+        })
+    }
+
+    pub fn with_read_many(mut self, read_many: ReadMany) -> Self {
+        self.read_many = Some(read_many);
+        self
     }
 
     /// ``index[aid]``: an agent's position.
@@ -226,24 +248,106 @@ impl FleetMap {
         Ok(data.clone())
     }
 
-    /// One tile as JSON bytes (the stored JSON passed through).
-    pub fn tile_bytes(&self, b: i128, c: i128, labels: bool) -> Result<Vec<u8>> {
-        let geo = (self.read)(&format!("{ROOT}/tiles/{b}/{c}.json"))?;
-        let Some(mut geo) = geo else {
-            return Ok(if labels {
+    fn cache_get(cache: &Mutex<indexmap::IndexMap<(i128, i128), Option<Arc<[u8]>>>>, key: (i128, i128)) -> Option<Option<Arc<[u8]>>> {
+        let mut map = cache.lock().unwrap();
+        let val = map.shift_remove(&key)?;
+        map.insert(key, val.clone());
+        Some(val)
+    }
+
+    fn cache_put(cache: &Mutex<indexmap::IndexMap<(i128, i128), Option<Arc<[u8]>>>>, key: (i128, i128), val: Option<Arc<[u8]>>) {
+        let mut map = cache.lock().unwrap();
+        map.shift_remove(&key);
+        map.insert(key, val);
+        while map.len() > TILE_CACHE {
+            map.shift_remove_index(0);
+        }
+    }
+
+    fn assemble_tile(b: i128, c: i128, geo: Option<&[u8]>, label: Option<&[u8]>, labels: bool) -> Vec<u8> {
+        let Some(geo) = geo else {
+            return if labels {
                 format!(r#"{{"b":{b},"c":{c},"agents":[],"messages":[],"labels":[]}}"#).into_bytes()
             } else {
                 format!(r#"{{"b":{b},"c":{c},"agents":[],"messages":[]}}"#).into_bytes()
-            });
+            };
         };
         if !labels {
-            return Ok(geo);
+            return geo.to_vec();
         }
-        geo.pop();
-        geo.extend_from_slice(b",\"labels\":");
-        geo.extend((self.read)(&format!("{ROOT}/labels/{b}/{c}.json"))?.unwrap_or_else(|| b"[]".to_vec()));
-        geo.push(b'}');
-        Ok(geo)
+        let mut out = Vec::with_capacity(geo.len() + label.map_or(2, |l| l.len()) + 12);
+        out.extend_from_slice(geo);
+        out.pop();
+        out.extend_from_slice(b",\"labels\":");
+        out.extend_from_slice(label.unwrap_or(b"[]"));
+        out.push(b'}');
+        out
+    }
+
+    /// One tile as JSON bytes (the stored JSON passed through).
+    pub fn tile_bytes(&self, b: i128, c: i128, labels: bool) -> Result<Vec<u8>> {
+        Ok(self.tiles_bytes(&[(b, c)], labels)?.pop().unwrap_or_default())
+    }
+
+    /// Many tiles as JSON bytes: serves cached tiles immediately and fetches all
+    /// uncached tile and label files in one coalesced batch (`read_many`).
+    pub fn tiles_bytes(&self, pairs: &[(i128, i128)], labels: bool) -> Result<Vec<Vec<u8>>> {
+        let mut geos: Vec<Option<Option<Arc<[u8]>>>> = Vec::with_capacity(pairs.len());
+        let mut lbls: Vec<Option<Option<Arc<[u8]>>>> = Vec::with_capacity(if labels { pairs.len() } else { 0 });
+        let mut need_paths: Vec<String> = Vec::new();
+        let mut need_geo_idx: Vec<(usize, (i128, i128), String)> = Vec::new();
+        let mut need_lbl_idx: Vec<(usize, (i128, i128), String)> = Vec::new();
+
+        for (i, &(b, c)) in pairs.iter().enumerate() {
+            let g = Self::cache_get(&self.tile_cache, (b, c));
+            if g.is_none() {
+                let path = format!("{ROOT}/tiles/{b}/{c}.json");
+                need_paths.push(path.clone());
+                need_geo_idx.push((i, (b, c), path));
+            }
+            geos.push(g);
+            if labels {
+                let l = Self::cache_get(&self.label_cache, (b, c));
+                if l.is_none() {
+                    let path = format!("{ROOT}/labels/{b}/{c}.json");
+                    need_paths.push(path.clone());
+                    need_lbl_idx.push((i, (b, c), path));
+                }
+                lbls.push(l);
+            }
+        }
+
+        if !need_paths.is_empty() {
+            let mut fetched = if let Some(read_many) = &self.read_many {
+                read_many(&need_paths)?
+            } else {
+                let mut m = HashMap::with_capacity(need_paths.len());
+                for p in &need_paths {
+                    if let Some(bytes) = (self.read)(p)? {
+                        m.insert(p.clone(), bytes);
+                    }
+                }
+                m
+            };
+            for (i, key, path) in need_geo_idx {
+                let val: Option<Arc<[u8]>> = fetched.remove(&path).map(Into::into);
+                Self::cache_put(&self.tile_cache, key, val.clone());
+                geos[i] = Some(val);
+            }
+            for (i, key, path) in need_lbl_idx {
+                let val: Option<Arc<[u8]>> = fetched.remove(&path).map(Into::into);
+                Self::cache_put(&self.label_cache, key, val.clone());
+                lbls[i] = Some(val);
+            }
+        }
+
+        let mut out = Vec::with_capacity(pairs.len());
+        for (i, &(b, c)) in pairs.iter().enumerate() {
+            let geo = geos[i].as_ref().and_then(|v| v.as_deref());
+            let lbl = if labels { lbls[i].as_ref().and_then(|v| v.as_deref()) } else { None };
+            out.push(Self::assemble_tile(b, c, geo, lbl, labels));
+        }
+        Ok(out)
     }
 
     pub fn agent_bytes(&self, aid: &str) -> Result<Option<Vec<u8>>> {

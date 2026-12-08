@@ -8,7 +8,7 @@ use multiplet_spec::{Error, Result};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// An archived index row and the capture already read when searching its text.
 pub struct IndexedCall {
@@ -27,8 +27,40 @@ impl IndexedCall {
 }
 
 pub const MAX_TRIGRAMS: usize = 24;
-/// Decoded call files kept in memory.
-pub const LINE_CACHE: usize = 8;
+/// Decoded call files kept in memory (also bounded by `LINE_CACHE_BYTES`).
+pub const LINE_CACHE: usize = 32;
+pub const LINE_CACHE_BYTES: usize = 256 << 20;
+
+/// One archived calls JSONL file stored as a single UTF-8 buffer plus line byte ranges.
+struct LineFile {
+    data: String,
+    lines: Vec<(usize, usize)>,
+}
+
+impl LineFile {
+    fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
+        let data = String::from_utf8(bytes).map_err(|e| Error::new("InvalidUtf8", e.to_string()))?;
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for (i, b) in data.bytes().enumerate() {
+            if b == b'\n' {
+                lines.push((start, i));
+                start = i + 1;
+            }
+        }
+        lines.push((start, data.len()));
+        Ok(Self { data, lines })
+    }
+
+    fn get(&self, zero_based: usize) -> Option<&[u8]> {
+        let &(lo, hi) = self.lines.get(zero_based)?;
+        Some(&self.data.as_bytes()[lo..hi])
+    }
+
+    fn byte_len(&self) -> usize {
+        self.data.len() + self.lines.len() * std::mem::size_of::<(usize, usize)>()
+    }
+}
 
 /// Construct an archive data error.
 fn archive_error(message: String) -> Error {
@@ -232,7 +264,8 @@ pub struct Archive<B: fmt::OpenBlob> {
     index: Option<Box<dyn Fn() -> Result<PathBuf> + Send + Sync>>,
     db: Mutex<Option<rusqlite::Connection>>,
     run: Mutex<Option<Value>>,
-    lines: Mutex<Vec<(String, Vec<String>)>>,
+    lines: Mutex<Vec<(String, Arc<LineFile>)>>,
+    lines_loading: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     scratch: Mutex<Option<tempfile::TempPath>>,
 }
 
@@ -247,7 +280,14 @@ impl Archive<fmt::LocalBlobs> {
 impl<B: fmt::OpenBlob> Archive<B> {
     pub fn new(root: Option<PathBuf>, digest: Option<String>, reader: fmt::Reader<B>,
                index: Option<Box<dyn Fn() -> Result<PathBuf> + Send + Sync>>) -> Self {
-        Archive { root, digest, reader, index, db: Mutex::new(None), run: Mutex::new(None), lines: Mutex::new(vec![]), scratch: Mutex::new(None) }
+        Archive {
+            root, digest, reader, index,
+            db: Mutex::new(None),
+            run: Mutex::new(None),
+            lines: Mutex::new(vec![]),
+            lines_loading: Mutex::new(HashMap::new()),
+            scratch: Mutex::new(None),
+        }
     }
 
     /// ``manifest``: the run record (``.multiplet/run.json``).
@@ -327,6 +367,36 @@ impl<B: fmt::OpenBlob> Archive<B> {
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
         self.read_optional(path)?.ok_or_else(|| missing_path(path))
+    }
+
+    /// Read many optional files in batched coalesced range reads (`Reader::contents`).
+    /// Missing paths are omitted from the returned map.
+    pub fn read_many_optional(&self, paths: &[String]) -> Result<HashMap<String, Vec<u8>>> {
+        let mut entries = Vec::with_capacity(paths.len());
+        let mut seen = std::collections::HashSet::with_capacity(paths.len());
+        for path in paths {
+            let norm = fmt::norm(path);
+            if norm.is_empty() || !seen.insert(norm) {
+                continue;
+            }
+            if let Some(entry) = self.reader.entry(path)? {
+                let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("file");
+                if kind == "file" {
+                    entries.push(entry);
+                }
+            }
+        }
+        let mut out = HashMap::with_capacity(entries.len());
+        for item in self.reader.contents(entries) {
+            let (entry, bytes) = item?;
+            let path = entry.get("path").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let bytes = match bytes {
+                Some(b) => b,
+                None => self.reader.read(&entry, None)?,
+            };
+            out.insert(path, bytes);
+        }
+        Ok(out)
     }
 
     /// ``(path, line number, line)`` for
@@ -423,7 +493,21 @@ impl<B: fmt::OpenBlob> Archive<B> {
             }
             Ok(())
         })?;
-        sites.into_iter().map(|(path, line)| self.record_at(path, line, &decode)).collect()
+        let mut loaded: Option<(String, Arc<LineFile>)> = None;
+        let mut out = Vec::with_capacity(sites.len());
+        for (path, line) in sites {
+            let file = match &loaded {
+                Some((p, f)) if p == &path => f,
+                _ => {
+                    let f = self.load_lines(&path)?;
+                    loaded = Some((path, f));
+                    &loaded.as_ref().unwrap().1
+                }
+            };
+            let raw = file.get(line.wrapping_sub(1)).ok_or_else(|| Error::new("OutOfBounds", "index out of bounds"))?;
+            out.push(decode(raw)?);
+        }
+        Ok(out)
     }
 
     /// A call by global id or agent and sequence.
@@ -441,20 +525,62 @@ impl<B: fmt::OpenBlob> Archive<B> {
         self.record_at(path, line, multiplet_spec::json::parse)
     }
 
+    /// Load and index a calls JSONL file, keeping `self.lines` unlocked during I/O
+    /// while deduplicating concurrent fetches for the same path.
+    fn load_lines(&self, path: &str) -> Result<Arc<LineFile>> {
+        {
+            let mut cache = self.lines.lock().unwrap();
+            if let Some(k) = cache.iter().position(|(p, _)| p == path) {
+                let entry = cache.remove(k);
+                let file = Arc::clone(&entry.1);
+                cache.push(entry);
+                return Ok(file);
+            }
+        }
+        let path_lock = {
+            let mut loading = self.lines_loading.lock().unwrap();
+            Arc::clone(loading.entry(path.to_owned()).or_insert_with(|| Arc::new(Mutex::new(()))))
+        };
+        struct LoadingGuard<'a>(&'a Mutex<HashMap<String, Arc<Mutex<()>>>>, String, Arc<Mutex<()>>);
+        impl Drop for LoadingGuard<'_> {
+            fn drop(&mut self) {
+                let mut loading = self.0.lock().unwrap();
+                if loading.get(&self.1).is_some_and(|e| Arc::ptr_eq(e, &self.2) && Arc::strong_count(e) <= 2) {
+                    loading.remove(&self.1);
+                }
+            }
+        }
+        let _guard = LoadingGuard(&self.lines_loading, path.to_owned(), Arc::clone(&path_lock));
+        let _one = path_lock.lock().unwrap();
+        {
+            let mut cache = self.lines.lock().unwrap();
+            if let Some(k) = cache.iter().position(|(p, _)| p == path) {
+                let entry = cache.remove(k);
+                let file = Arc::clone(&entry.1);
+                cache.push(entry);
+                return Ok(file);
+            }
+        }
+        let file = Arc::new(LineFile::from_bytes(self.read(path)?)?);
+        {
+            let mut cache = self.lines.lock().unwrap();
+            if let Some(k) = cache.iter().position(|(p, _)| p == path) {
+                cache.remove(k);
+            }
+            cache.push((path.to_owned(), Arc::clone(&file)));
+            let mut total: usize = cache.iter().map(|(_, f)| f.byte_len()).sum();
+            while cache.len() > LINE_CACHE || (cache.len() > 1 && total > LINE_CACHE_BYTES) {
+                let (_, removed) = cache.remove(0);
+                total = total.saturating_sub(removed.byte_len());
+            }
+        }
+        Ok(file)
+    }
+
     /// The capture stored at a one-based line in an archived calls file.
     fn record_at<T>(&self, path: String, line: usize, decode: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
-        let mut cache = self.lines.lock().unwrap();
-        let lines = match cache.iter().position(|(p, _)| p == &path) {
-            Some(k) => cache.remove(k).1,
-            None => String::from_utf8(self.read(&path)?).map_err(|e| Error::new("InvalidUtf8", e.to_string()))?
-                .split('\n').map(str::to_string).collect(),
-        };
-        let record = lines.get(line.wrapping_sub(1)).ok_or_else(|| Error::new("OutOfBounds", "index out of bounds"))
-            .and_then(|text| decode(text.as_bytes()));
-        cache.push((path, lines));
-        while cache.len() > LINE_CACHE {
-            cache.remove(0);
-        }
-        record
+        let file = self.load_lines(&path)?;
+        let raw = file.get(line.wrapping_sub(1)).ok_or_else(|| Error::new("OutOfBounds", "index out of bounds"))?;
+        decode(raw)
     }
 }
