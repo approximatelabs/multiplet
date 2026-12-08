@@ -516,7 +516,7 @@ impl<B: OpenBlob> Reader<B> {
 
     pub fn copy(&self, entry: &Value, out: &mut impl Write) -> Result<()> {
         for chunk in self.chunks(entry, None) {
-            out.write(&chunk?).map_err(os_error)?;
+            out.write_all(&chunk?).map_err(os_error)?;
         }
         Ok(())
     }

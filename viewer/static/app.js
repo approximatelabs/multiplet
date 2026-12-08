@@ -116,6 +116,7 @@ function axis(x, D, y, left = 0) {
 function prepare(run) {
   RUN = run; AG = run.agents; BY = Object.fromEntries(AG.map((a, i) => [a.id, i]));
   SPARKS = null;
+  for (const k of Object.keys(DETAIL)) delete DETAIL[k];
   if (NAME) run.run.name = NAME;
 }
 // The span a summary's telemetry bins cover: the run, or for a live run a horizon past now.
@@ -180,10 +181,13 @@ function liveBadge(lost) {
 let SPARKS = null;
 function sparkData() {
   const L = RUN.map.levels[0];
-  return SPARKS || (SPARKS = fetch(`${API}map/texture?level=${L}`).then(r => r.arrayBuffer()).then(b => ({ L, data: new Uint8Array(b) })));
+  return SPARKS || (SPARKS = fetch(`${API}map/texture?level=${L}`).then(r => {
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.arrayBuffer();
+  }).then(b => ({ L, data: new Uint8Array(b) })).catch(e => { SPARKS = null; throw e; }));
 }
 const DETAIL = {};
-const agentDetail = id => DETAIL[id] || (DETAIL[id] = api("map/agent?id=" + encodeURIComponent(id)));
+const agentDetail = id => DETAIL[id] || (DETAIL[id] = api("map/agent?id=" + encodeURIComponent(id)).catch(e => { delete DETAIL[id]; throw e; }));
 
 // ---------- router ----------
 const pages = { report, agents, agent, messages, outbox, files, search };  // metrics.js adds metrics
@@ -229,26 +233,46 @@ function outbox(main, _parts, params) {
     e.reply_to ? h("a", { class: "mono dim", href: "#/outbox?reply_to=" + encodeURIComponent(e.reply_to) }, "↩ " + e.reply_to.slice(0, 13)) : h("span"),
     h("div", { class: "ob-body" }, e.text ? h("p", {}, e.text) : null,
       e.data != null ? h("pre", { class: "mono" }, JSON.stringify(e.data, null, 1).slice(0, 2000)) : null, files(e)));
-  let after = 0, shown = 0, stopped = false;
+  let after = 0, shown = 0, stopped = false, moreBusy = false;
   async function more() {
-    const page = await api("outbox?" + q({ after, limit: 200 })).catch(e => ({ error: e.message }));
-    if (page.error) { list.replaceChildren(h("p", { class: "dim mono" }, page.error)); return false; }
-    for (const e of page.items) list.append(row(e));
-    shown += page.items.length; after = page.next_after;
-    head.replaceChildren(...readouts("Outbox", "run", [["entries", comma(page.head)], ["shown", comma(shown)]]).childNodes);
-    if (!shown) list.replaceChildren(h("p", { class: "dim mono" }, "nothing published yet"));
-    return page.items.length > 0 && after < page.head;
+    if (stopped || moreBusy) return false;
+    moreBusy = true;
+    try {
+      const page = await api("outbox?" + q({ after, limit: 200 })).catch(e => ({ error: e.message }));
+      if (stopped) return false;
+      if (page.error) { list.replaceChildren(h("p", { class: "dim mono" }, page.error)); return false; }
+      for (const e of page.items) list.append(row(e));
+      shown += page.items.length; after = page.next_after;
+      head.replaceChildren(...readouts("Outbox", "run", [["entries", comma(page.head)], ["shown", comma(shown)]]).childNodes);
+      if (!shown) list.replaceChildren(h("p", { class: "dim mono" }, "nothing published yet"));
+      return page.items.length > 0 && after < page.head;
+    } finally {
+      moreBusy = false;
+    }
   }
   async function requests() {
     const page = await api("outbox?kind=request&limit=200").catch(() => ({ items: [] }));
+    if (stopped) return;
+    const queue = [];
     reqBox.replaceChildren(...(page.items.length ? page.items.reverse().map(r => {
       const line = h("a", { class: "ob-req", href: "#/outbox?reply_to=" + encodeURIComponent(r.request_id) },
         h("span", { class: "mono dim" }, r.at.slice(11, 19)), h("span", {}, (r.text || "").slice(0, 160)), h("span", { class: "mono dim" }, "…"));
-      api("outbox/request?id=" + encodeURIComponent(r.request_id)).then(v => { line.lastChild.textContent = `${comma(v.answered)} / ${comma(v.targets)} answered · ${comma(v.replies)} replies`; }).catch(() => {});
+      queue.push([r.request_id, line]);
       return line;
     }) : [h("p", { class: "dim mono" }, "no requests yet")]));
+    const pump = async () => {
+      while (!stopped && queue.length) {
+        const [reqId, line] = queue.shift();
+        const v = await api("outbox/request?id=" + encodeURIComponent(reqId)).catch(() => null);
+        if (stopped || !v) continue;
+        line.lastChild.textContent = `${comma(v.answered)} / ${comma(v.targets)} answered · ${comma(v.replies)} replies`;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, queue.length) }, pump));
+    if (stopped) return;
     if (filters.reply_to) {
       const v = await api("outbox/request?id=" + encodeURIComponent(filters.reply_to)).catch(() => null);
+      if (stopped) return;
       if (v && v.pending.length) reqBox.append(h("p", { class: "mono dim" }, `not answered (${comma(v.pending.length)}${v.pending_truncated ? "+" : ""}): `,
         v.pending.slice(0, 64).map(id => h("a", { href: "#/agent/" + encodeURIComponent(id) }, id + " "))));
     }
@@ -869,6 +893,11 @@ function volumesPanel(record) {
 async function showFile(preview, path, line) {
   preview.innerHTML = "";
   const r = await fetch(API + "file?path=" + encodeURIComponent(path));
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    preview.append(h("div", { class: "loading" }, body.error?.message || body.error || `Could not load file (HTTP ${r.status})`));
+    return;
+  }
   const kind = r.headers.get("Content-Type") || "", size = +(r.headers.get("X-Size") || 0);
   preview.append(h("div", { class: "bar2" }, h("span", {}, path), h("span", {}, bytes(size), r.headers.get("X-Truncated") === "1" ? " · preview truncated" : "", "  ",
     h("a", { href: API + "file?full=1&path=" + encodeURIComponent(path) }, "download"))));

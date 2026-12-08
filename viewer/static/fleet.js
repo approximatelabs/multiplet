@@ -996,7 +996,14 @@ function fleet(main, _parts, params) {
   ro.observe(stage);
   // a poll: what changed, and the readouts again (a stopped run's now stands still, so the clock does not refresh them)
   const unsub = F.live ? liveSubscribe(p => { F.update(p); catchUp(p.catching_up); lastSecond = -1; dirty = true; }) : null;
-  pageCleanup = () => { removeEventListener("keydown", onCtrl); removeEventListener("keyup", onCtrl); alive = false; ro.disconnect(); removeEventListener("mousemove", onMove); removeEventListener("mouseup", onUp); removeEventListener("keydown", onKey); if (unsub) unsub(); };
+  pageCleanup = () => {
+    removeEventListener("keydown", onCtrl); removeEventListener("keyup", onCtrl);
+    alive = false; ro.disconnect();
+    removeEventListener("mousemove", onMove); removeEventListener("mouseup", onUp); removeEventListener("keydown", onKey);
+    if (dens.timer) { clearTimeout(dens.timer); dens.timer = null; }
+    if (F.dispose) F.dispose();
+    if (unsub) unsub();
+  };
   view.orderKey = "id";
   requestAnimationFrame(frame);
   hover(-1, -1);
@@ -1127,6 +1134,7 @@ function fleetData() {
   F.blocksOf = (r0, r1) => { const s = new Set(); for (let r = r0; r <= r1; r++) s.add(Math.floor(F.order[r] / M.block)); return s; };
 
   // ---- textures: bands of agents per level, painted into one canvas per level and order ----
+  let disposed = false;
   const bands = {}, banding = new Set(), canvases = {};
   F.levelFor = (span, px) => M.levels.find(L => L * span / F.TD >= 0.75 * px) || M.levels[M.levels.length - 1];
   // agents a0..a1 (bins b0..b1) of the bands here into a level's canvas: the pixels of
@@ -1165,7 +1173,11 @@ function fleetData() {
       const b0 = list[i], b1 = list[j];
       for (let b = b0; b <= b1; b++) banding.add(L + ":" + b);
       const horizon = F.TD;
-      fetch(`${API}map/texture?level=${L}&a0=${b0 * BAND}&a1=${Math.min(n, (b1 + 1) * BAND)}`).then(r => r.arrayBuffer()).then(buf => {
+      fetch(`${API}map/texture?level=${L}&a0=${b0 * BAND}&a1=${Math.min(n, (b1 + 1) * BAND)}`).then(r => {
+        if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status, retryAfter: +(r.headers.get("Retry-After") || 0) });
+        return r.arrayBuffer();
+      }).then(buf => {
+        if (disposed) return;
         if (horizon !== F.TD) { for (let b = b0; b <= b1; b++) banding.delete(L + ":" + b); ready(); return; }
         const all = new Uint8Array(buf);
         bands[L] = bands[L] || {};
@@ -1175,6 +1187,10 @@ function fleetData() {
           for (const key in canvases) if (key.startsWith(L + ":")) paintRows(L, canvases[key], b * BAND, Math.min(n, (b + 1) * BAND));
         }
         ready();
+      }).catch(e => {
+        if (disposed) return;
+        const delay = e && (e.status === 503 || e.status === 429) ? Math.max(1500, (e.retryAfter || 3) * 1000) : 1500;
+        setTimeout(() => { if (disposed) return; for (let b = b0; b <= b1; b++) banding.delete(L + ":" + b); ready(); }, delay);
       });
       i = j + 1;
     }
@@ -1229,8 +1245,11 @@ function fleetData() {
         for (let i = 0; i < list.length;) {
           let j = i; while (j + 1 < list.length && list[j + 1] === list[j] + 1) j++;
           const g0 = list[i], g1 = list[j], a0 = g0 * BAND, a1 = Math.min(n, (g1 + 1) * BAND), horizon = F.TD;
-          fetch(`${API}map/texture?level=${L}&a0=${a0}&a1=${a1}&b0=${b0}&b1=${b1}`).then(r => r.arrayBuffer()).then(buf => {
-            if (horizon !== F.TD || !bands[L]) return;  // the horizon doubled meanwhile: all of it is coming again
+          fetch(`${API}map/texture?level=${L}&a0=${a0}&a1=${a1}&b0=${b0}&b1=${b1}`).then(r => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.arrayBuffer();
+          }).then(buf => {
+            if (disposed || horizon !== F.TD || !bands[L]) return;  // the horizon doubled meanwhile: all of it is coming again
             const cols = new Uint8Array(buf), w = C * (b1 - b0);
             for (let a = a0; a < a1; a++) {
               const band = bands[L][Math.floor(a / BAND)]; if (!band) continue;
@@ -1238,7 +1257,7 @@ function fleetData() {
             }
             for (const ck in canvases) if (ck.startsWith(L + ":")) paintRows(L, canvases[ck], a0, a1, b0, b1);
             ready();
-          });
+          }).catch(() => {});
           i = j + 1;
         }
       }
@@ -1476,10 +1495,17 @@ function fleetData() {
       if (tiles.has(k)) stale.add(k);
       for (let a = b * M.block; a < Math.min(n, (b + 1) * M.block); a++) if (texts.has(a + ":" + c)) textsStale.add(a + ":" + c);
     }
-    if ((p.dirty && p.dirty.from != null) || p.reset) refreshTexture(p.reset ? 0 : p.dirty.from, () => {});
+    if ((p.dirty && p.dirty.from != null) || p.reset) refreshTexture(p.reset ? 0 : p.dirty.from, () => F.redraw());
     if (p.lines != null && p.lines > linesNext && linesServed !== false) F.loadLines(() => F.redraw());
     const T = p.T || {};
     if (Number.isFinite(p.now)) F.density = Math.max(F.density, ((T.calls || 0) * 3.2) / Math.max(1, n * Math.max(1, p.now)));
+  };
+  F.dispose = () => {
+    disposed = true;
+    if (texTimer) { clearTimeout(texTimer); texTimer = null; }
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    if (textsTimer) { clearTimeout(textsTimer); textsTimer = null; }
+    textsQueued.clear();
   };
   return F;
 }

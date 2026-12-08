@@ -106,11 +106,21 @@ pub fn parse_lines(data: &[u8]) -> Result<(Vec<f64>, Vec<u32>, Vec<u32>, usize)>
     let u32_at = |k: usize| u32::from_le_bytes(data[k..k + 4].try_into().unwrap()) as usize;
     let (count, next) = (u32_at(4), u32_at(8));
     let width = u16::from_le_bytes(data[12..14].try_into().unwrap()) as usize;
+    if width != 2 && width != 4 {
+        return Err(Error::invalid(format!("invalid lines agent width {width}")));
+    }
+    let needed = count
+        .checked_mul(4 + 2 * width)
+        .and_then(|n| n.checked_add(16))
+        .ok_or_else(|| Error::invalid("lines payload size overflow"))?;
+    if needed > data.len() {
+        return Err(Error::invalid("truncated lines payload"));
+    }
     let mut at = 16;
     let mut times = Vec::with_capacity(count);
     let mut cs: i64 = 0;
     for _ in 0..count {
-        let Some(bytes) = data.get(at..at + 4) else { break };
+        let bytes = &data[at..at + 4];
         cs += i32::from_le_bytes(bytes.try_into().unwrap()) as i64;
         times.push(cs as f64 / 100.0);
         at += 4;
@@ -118,7 +128,7 @@ pub fn parse_lines(data: &[u8]) -> Result<(Vec<f64>, Vec<u32>, Vec<u32>, usize)>
     let column = |at: &mut usize| {
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
-            let Some(bytes) = data.get(*at..*at + width) else { break };
+            let bytes = &data[*at..*at + width];
             out.push(if width == 2 { u16::from_le_bytes(bytes.try_into().unwrap()) as u32 } else { u32::from_le_bytes(bytes.try_into().unwrap()) });
             *at += width;
         }

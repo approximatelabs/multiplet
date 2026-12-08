@@ -148,10 +148,13 @@ impl Brief {
 /// The archive's own fleet map when it was packed under this
 /// derivation, else one built now from the run's calls (the packed map is a cache). A run
 /// whose calls cannot be read keeps the map it was packed with.
-pub fn open_map<B: OpenBlob>(archive: &Archive<B>, read: fleetmap::Read) -> Result<fleetmap::FleetMap> {
+pub fn open_map<B: OpenBlob>(archive: &Archive<B>, read: fleetmap::Read, read_many: Option<fleetmap::ReadMany>) -> Result<fleetmap::FleetMap> {
     let mut packed = None;
     if archive.reader.stat(&format!("{}/summary.json", fleetmap::ROOT)).map_err(spec_error)?.is_some() {
-        let map = fleetmap::FleetMap::new(read)?;
+        let mut map = fleetmap::FleetMap::new(read)?;
+        if let Some(rm) = read_many {
+            map = map.with_read_many(rm);
+        }
         if map.meta.derivation == Some(fleetmap::DERIVATION) {
             return Ok(map);
         }
@@ -201,7 +204,7 @@ impl Viewer {
         let read: fleetmap::Read = Box::new(move |p| source.read_optional(p).map_err(spec_error));
         let batch_source = archive.clone();
         let read_many: fleetmap::ReadMany = Box::new(move |paths| batch_source.read_many_optional(paths).map_err(spec_error));
-        let map = open_map(&archive, read)?.with_read_many(read_many);
+        let map = open_map(&archive, read, Some(read_many))?;
         Ok(Viewer { comparisons: Vec::new(), path, archive: Some(archive), map: Some(map), live: None, live_gz: Mutex::new(None),
                     metrics: Mutex::new(None), outbox: Mutex::new(None),
                     guard: Mutex::new(None), node_guard: Mutex::new(None), on_exposure: Mutex::new(None), download_limit: Mutex::new(None) })
