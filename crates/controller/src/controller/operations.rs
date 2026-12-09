@@ -548,6 +548,16 @@ impl<E: OperationEffects> Controller<E>
             return Ok(());
         }
         if message {
+            if fleet.phase == Phase::Stopped && fleet.desired() == RunState::Stopped {
+                let at = self.now();
+                self.write_lock(|| self.connect(|db| {
+                    ops::supersede(db, &op.id, &kernel::json::canonical_text(&serde_json::json!({"cancelled_by_stop": true}))?, ops::Superseding { clear_error: true, at: Some(at), ..Default::default() })?;
+                    ::store::fleets::clear_note(db, &fleet.name, ::store::fleets::Note::Kind("progress"))?;
+                    Ok(())
+                }))?;
+                self.event(&fleet.name, "operation.cancelled_by_stop", &serde_json::json!({"operation": op.id, "error": op.error}))?;
+                return Ok(());
+            }
             let message: Message = serde_json::from_str(&op.payload).map_err(kernel::Error::from)?;
             let key = op.request_key.as_deref().filter(|k| !k.is_empty()).unwrap_or(&op.id);
             self.record_one_request(&fleet, &message, key)?;
@@ -555,10 +565,12 @@ impl<E: OperationEffects> Controller<E>
                 return Ok(());
             }
         }
-        if fleet.prepared
-            && fleet.observed_generation > 0
-            && matches!(fleet.phase, Phase::Running | Phase::Stopped)
-        {
+        let phase_ok = if message {
+            fleet.phase == Phase::Running
+        } else {
+            matches!(fleet.phase, Phase::Running | Phase::Stopped)
+        };
+        if fleet.prepared && fleet.observed_generation > 0 && phase_ok {
             match self.perform(&op.id) {
                 Err(e) if e.is_control() => self.fault(&fleet.name, &e)?,
                 r => {
@@ -597,9 +609,23 @@ impl<E: OperationEffects> Controller<E>
         use sha2::{Digest, Sha256};
         let first = ops.first().ok_or_else(|| Error::index("empty operation batch"))?;
         let fleet = self.fleet(first.fleet.as_deref().ok_or_else(|| Error::control("a fleet name is text"))?)?;
+        if fleet.phase == Phase::Stopped && fleet.desired() == RunState::Stopped {
+            let at = self.now();
+            self.write_lock(|| self.connect(|db| {
+                for op in &ops {
+                    ops::supersede(db, &op.id, &kernel::json::canonical_text(&serde_json::json!({"cancelled_by_stop": true}))?, ops::Superseding { clear_error: true, at: Some(at), ..Default::default() })?;
+                }
+                ::store::fleets::clear_note(db, &fleet.name, ::store::fleets::Note::Kind("progress"))?;
+                Ok(())
+            }))?;
+            for op in &ops {
+                self.event(&fleet.name, "operation.cancelled_by_stop", &serde_json::json!({"operation": op.id, "error": op.error}))?;
+            }
+            return Ok(());
+        }
         let ready = fleet.prepared
             && fleet.observed_generation > 0
-            && matches!(fleet.phase, Phase::Running | Phase::Stopped);
+            && fleet.phase == Phase::Running;
         let mut ops = ops;
         if fleet.observed_generation != 0 {
             let known = self.observed_agent_ids(&fleet)?;

@@ -188,3 +188,24 @@ fn a_failed_message_is_left_alone_by_the_delivery_pass() {
     c.step_interventions(&[]).unwrap();
     assert!(outbox.is_dir(), "a message waiting for its retry is still worked");
 }
+
+/// A pending or retrying message (e.g. a lifetime warning) on a fleet that has stopped is
+/// cancelled instead of retrying forever against a dead control socket.
+#[test]
+fn a_pending_or_retrying_message_is_cancelled_when_fleet_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = node(dir.path(), quiet::Messaging);
+    message(&c, json!({"name": "f", "text": "warning: 60s left"}));
+    c.connect(|db| {
+        db.connection().execute("UPDATE operations SET status='retry',attempts=2,error='driver error: control socket: no answer in time'", []).unwrap();
+        db.connection().execute("UPDATE fleets SET observed='stopped',intent=json_object('requested','stopped','effective','stopped','epoch',2,'constraints',json_object()),error='message attempt 2 failed',status_note='message attempt 2 failed'", []).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    c.step_interventions(&[]).unwrap();
+    let (status, error): (String, Option<String>) = c
+        .connect(|db| Ok(db.connection().query_row("SELECT status,error FROM operations WHERE kind='message'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()))
+        .unwrap();
+    assert_eq!(status, "superseded");
+    assert_eq!(error, None);
+}

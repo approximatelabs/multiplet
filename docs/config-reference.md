@@ -1503,14 +1503,14 @@ The most concurrent agent workers a fleet's harness gets when the fleet states n
 How long a checkpoint of a fleet's run waits for the agent runtime to exit once asked to stop, before its process is killed.
 
 - When to change: Keep above harness.close_grace_s, the time the runtime gives running calls.
-- Type `f64`, default `180.0`, range `1.0..=86400.0` s; set by node; applies live.
+- Type `f64`, default `45.0`, range `1.0..=86400.0` s; set by node; applies live.
 
 ### `harness.close_grace_s`
 
 How long a run asked to stop gives its running calls to finish before it cancels them and exits.
 
 - When to change: Raise for workloads whose calls run long and should finish; keep below harness.checkpoint_wait_s.
-- Type `f64`, default `150.0`, range `0.0..=86400.0` s; set by node; applies live.
+- Type `f64`, default `20.0`, range `0.0..=86400.0` s; set by node; applies live.
 
 ### `harness.serving_probe_s`
 

@@ -642,10 +642,10 @@ harness: Harness {
     max_default_workers: u64 = 256, [1 ..= 4096], "workers", Node, NextStart, [],
         "The most concurrent agent workers a fleet's harness gets when the fleet states none (fewer on a host with fewer CPUs, fewer for a fleet with fewer agents).",
         "Raise for large fleets on hosts with many CPUs; lower to cut harness CPU use.";
-    checkpoint_wait_s: f64 = 180.0, [1.0 ..= 86400.0], "s", Node, Live, [],
+    checkpoint_wait_s: f64 = 45.0, [1.0 ..= 86400.0], "s", Node, Live, [],
         "How long a checkpoint of a fleet's run waits for the agent runtime to exit once asked to stop, before its process is killed.",
         "Keep above harness.close_grace_s, the time the runtime gives running calls.";
-    close_grace_s: f64 = 150.0, [0.0 ..= 86400.0], "s", Node, Live, [],
+    close_grace_s: f64 = 20.0, [0.0 ..= 86400.0], "s", Node, Live, [],
         "How long a run asked to stop gives its running calls to finish before it cancels them and exits.",
         "Raise for workloads whose calls run long and should finish; keep below harness.checkpoint_wait_s.";
     serving_probe_s: f64 = 20.0, [1.0 ..= 600.0], "s", Node, Live, [],
