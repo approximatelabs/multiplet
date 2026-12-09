@@ -25,7 +25,12 @@ export function SessionContext({ intro, log, children, callable = true }) {
 
 // A provider's refusal of a prompt longer than its context window (SGLang, OpenAI-style APIs).
 const OVER_WINDOW = /context length|context window|maximum context|prompt is too long/i;
+// Permanent provider configuration refusals (invalid key, no credits, unknown model/route).
+const HARD_REFUSAL = /^(?:chat|anthropic|responses) HTTP (?:401|402|403)\b/;
+const UNKNOWN_ROUTE_404 = /^(?:chat|anthropic|responses) HTTP 404\b.*(?:unknown (?:model|route)|(?:model|route) not found|no endpoints found|does not exist)/i;
 const FORCED_TRIES = 3;      // refusals in a row, each after a forced fold step, before the agent stops
+const RETRY_BASE_MS = 2000;  // backoff start after any transient model/fold/dispatch error
+const RETRY_MAX_MS = 30000;  // backoff cap (agents keep retrying rather than dying on upstream hiccups)
 const READ_MAX = 8000;      // characters one read_event returns
 // The fold starts at this share of the window when c_hi is higher; the history's own cap
 // (session.tss, 85win) is above it, so in normal work the policy folds before layout drops.
@@ -50,12 +55,26 @@ function contextFacts(message) {
 // with `context_over_limit`. A provider that refuses a prompt as longer than its window (its count
 // differs from the bound tokenizer's, or the binding states no context) gets `fold(true)` (a
 // forced fold step) and the page is asked again; FORCED_TRIES refusals in a row stop the agent with
-// `context_over_limit`. Any other failure stops it with `loop_error`.
+// `context_over_limit`. Hard provider auth/billing/unknown-model refusals (HTTP 401/402/403 or
+// unknown-route 404) stop with `loop_error` if they repeat after a retry. Every other error
+// (truncated replies, 4xx/5xx blips, fold or dispatch failures) backs off and retries instead of
+// killing the agent.
+function isHardRefusal(msg) {
+  return HARD_REFUSAL.test(msg) || UNKNOWN_ROUTE_404.test(msg);
+}
+
 function useSessionLoop(log, { fold, foldGen, start_idle = false, hasInput = () => false }) {
   const [step, setStep] = useState(0, "loop");
   const [overs, setOvers] = useState(0, "loop_overs");
+  const [errs, setErrs] = useState(0, "loop_errs");
   const [awake, setAwake] = useState(!start_idle, "loop_awake");
   useEffect(() => {
+    const backoff = async () => {
+      const delay = Math.min(RETRY_BASE_MS * Math.pow(2, Math.min(errs, 4)), RETRY_MAX_MS);
+      await harness.wait({ms: delay});
+      setErrs(n => n + 1);
+      setStep(s => s + 1);
+    };
     const run = async () => {
       if (!awake) {
         if (!hasInput()) {
@@ -70,35 +89,45 @@ function useSessionLoop(log, { fold, foldGen, start_idle = false, hasInput = () 
       try {
         out = await log.call();
       } catch (e) {
+        const msg = e.message || "";
         if (e.name === "ContextError") {
-          harness.stop({reason: "context_over_limit", ...contextFacts(e.message), error: e.message});
+          harness.stop({reason: "context_over_limit", ...contextFacts(msg), error: msg});
           return;
         }
-        if (!OVER_WINDOW.test(e.message || "")) { harness.stop({reason: "loop_error", error: e.message}); return; }
-        if (overs >= FORCED_TRIES) {
-          harness.stop({reason: "context_over_limit", tokens: harness.prompt_tokens, error: e.message});
+        if (OVER_WINDOW.test(msg)) {
+          if (overs >= FORCED_TRIES) {
+            harness.stop({reason: "context_over_limit", tokens: harness.prompt_tokens, error: msg});
+            return;
+          }
+          let waited = false;
+          try {
+            waited = await fold(gen);
+          } catch (e2) {
+            await backoff();
+            return;
+          }
+          // A fold that ran meanwhile (or the summary just waited for) is what makes the prompt fit:
+          // the page is asked again, and that is not a refusal after a forced step.
+          if (!waited) setOvers(n => n + 1);
+          if (errs) setErrs(0);
+          setStep(s => s + 1);
           return;
         }
-        let waited = false;
-        try {
-          waited = await fold(gen);
-        } catch (e2) {
-          harness.stop({reason: "loop_error", error: e2.message});
+        if (isHardRefusal(msg) && errs >= 1) {
+          harness.stop({reason: "loop_error", error: msg});
           return;
         }
-        // A fold that ran meanwhile (or the summary just waited for) is what makes the prompt fit:
-        // the page is asked again, and that is not a refusal after a forced step.
-        if (!waited) setOvers(n => n + 1);
-        setStep(s => s + 1);
+        await backoff();
         return;
       }
       try {
         await log.dispatch(out);
       } catch (e) {
-        harness.stop({reason: "loop_error", error: e.message});
+        await backoff();
         return;
       }
       if (overs) setOvers(0);
+      if (errs) setErrs(0);
       setStep(s => s + 1);
     };
     run();
