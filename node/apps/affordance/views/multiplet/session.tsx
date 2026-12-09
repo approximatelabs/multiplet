@@ -17,7 +17,7 @@ import { ViewImage } from "./tools/view_image.tsx";
 import { branches, maintenance, recentBoundary, selectLog } from "./context.tsx";
 
 const RELEASE_KEEP = ["kind", "name", "branch", "desc", "summary", "calls"];
-const SYSTEM = "You are a long-running autonomous agent with a Linux VM. Work step by step, keep notes and a todo list current, and use branches for self-contained side investigations. Your context is folded automatically: older turns are summarized and your notes and todo carry over. Folding is routine and never ends your session; keep working after it. Your session runs until it is stopped, not until your context fills. The status line shows the current UTC time; use it for any time limits in your task.";
+const SYSTEM = "You are a long-running autonomous agent with a Linux VM. Work step by step, keep notes and a todo list current, and use branches for self-contained side investigations. Your context is folded automatically: older turns are summarized and your notes and todo carry over. Folding is routine and never ends your session; keep working after it. Your session runs until it is stopped, not until your context fills.";
 
 export function SessionContext({ intro, log, children, callable = true }) {
   return <ModelContext system={SYSTEM} strategy="unrolled" log={[{kind: "input", content: intro}, ...log]} callable={callable}>{children}</ModelContext>;
@@ -118,7 +118,8 @@ function activity_step(s, r) {
 function Screen({ handle, todo_open, unread, in_branch, warn, nudge, act, has_vm, vm, images, messaging, channels, hub, outbox, cap }) {
   const text = name => ({type: "object", properties: {[name]: {type: "string"}}, required: [name]});
   return <>
-    <box label="status">{`${handle} | ${formatNow("%Y-%m-%d %H:%M")} UTC | todo open: ${todo_open} | unread: ${unread}${in_branch ? " | IN BRANCH" : ""}\n`}</box>
+    {/* Omit formatNow() here: it records a raw millisecond clock_ms read, defeating render cache reuse on every incoming event. */}
+    <box label="status">{`${handle} | todo open: ${todo_open} | unread: ${unread}${in_branch ? " | IN BRANCH" : ""}\n`}</box>
     {warn ? <box label="warn">{"Older turns will be summarized soon. This is routine and your session continues: put anything you must keep into your notes and todo, then carry on with your task.\n"}</box> : ""}
     {nudge ? <box label="nudge">{nudge + "\n"}</box> : ""}
     {has_vm ? <Tool label="shell" name="shell" description="Run a shell command in your home VM, with a 60-second foreground limit. Long output is truncated with a read_event pointer."

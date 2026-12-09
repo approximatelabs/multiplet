@@ -791,7 +791,7 @@ pub fn configure(host: &Host, work: &Path, spec: &Fleet, addresses: &AddressMap,
     let named = profiles.bindings(spec)?;
     let usable = match cpus.filter(|cpus| !cpus.is_empty()) {
         Some(cpus) => cpus.len() as i64,
-        None => crate::system::cpu_count().filter(|count| *count != 0).unwrap_or(1),
+        None => effective_host_cpus(config) as i64,
     };
     let applied = Affordance {
         library: library_of(&app_view)?,
@@ -911,12 +911,57 @@ pub fn configuration_preflight(spec: &Fleet, config: &NodeConfig, work: Option<&
 
 pub const SLOW_START_S: f64 = 30.0;
 
+/// Parse a Linux cgroup v2 `cpu.max` file (`"<quota_us> <period_us>"` or `"max <period_us>"`)
+/// and return the ceiling number of whole CPUs permitted by the quota, if bounded.
+pub fn cgroup_cpu_quota_ceil(path: &Path) -> Option<usize> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut parts = text.split_whitespace();
+    let quota = parts.next()?.parse::<u64>().ok()?;
+    let period = parts.next()?.parse::<u64>().ok()?;
+    if quota == 0 || period == 0 {
+        return None;
+    }
+    Some(((quota + period - 1) / period).max(1) as usize)
+}
+
+fn effective_host_cpus(config: &NodeConfig) -> usize {
+    let affinity = crate::system::sched_getaffinity()
+        .ok()
+        .map(|set| {
+            set.into_iter()
+                .filter(|cpu| !config.inference_cpus.contains(cpu))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+        })
+        .unwrap_or(0);
+    let quota = cgroup_cpu_quota_ceil(Path::new("/sys/fs/cgroup/cpu.max"));
+    match (affinity, quota) {
+        (0, Some(q)) => q.max(1),
+        (0, None) => crate::system::cpu_count().unwrap_or(1).max(1) as usize,
+        (a, Some(q)) => a.min(q).max(1),
+        (a, None) => a.max(1),
+    }
+}
+
 pub fn default_workers(count: usize, config: &NodeConfig, cpus: Option<usize>) -> Result<usize> {
     let usable = match cpus {
-        Some(count) => count,
-        None => crate::system::sched_getaffinity()?.into_iter().filter(|cpu| !config.inference_cpus.contains(cpu)).collect::<std::collections::BTreeSet<_>>().len(),
+        Some(count) => count.max(1),
+        None => {
+            let affinity = crate::system::sched_getaffinity()?
+                .into_iter()
+                .filter(|cpu| !config.inference_cpus.contains(cpu))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let quota = cgroup_cpu_quota_ceil(Path::new("/sys/fs/cgroup/cpu.max"));
+            match (affinity, quota) {
+                (0, Some(q)) => q.max(1),
+                (0, None) => 1,
+                (a, Some(q)) => a.min(q).max(1),
+                (a, None) => a.max(1),
+            }
+        }
     };
-    Ok(count.min(multiplet_config::get().harness.max_default_workers as usize).min(usable.max(32)).max(1))
+    Ok(count.min(multiplet_config::get().harness.max_default_workers as usize).min(usable).max(1))
 }
 
 pub fn start_cpus(config: &NodeConfig, contract: Option<i64>) -> Result<Option<Vec<i64>>> {
