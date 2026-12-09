@@ -51,7 +51,7 @@ pub enum Update {
     Exit,
 }
 
-/// The run's observed state. Instance data and model counts pass through to the mirror.
+/// The run's observed state. Instance data, model counts, and optional worker/commit telemetry pass through to the mirror.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Status {
     agents: Value,
@@ -59,6 +59,10 @@ pub struct Status {
     model_active: Value,
     model_queued: Value,
     pub quiescing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workers: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commits: Option<Value>,
 }
 
 impl Status {
@@ -72,6 +76,8 @@ impl Status {
             model_active: take("model_active").unwrap_or(json!(0)),
             model_queued: take("model_queued").unwrap_or(json!(0)),
             quiescing,
+            workers: take("workers").filter(|v| !v.is_null()),
+            commits: take("commits").filter(|v| !v.is_null()),
         }
     }
 }
@@ -80,7 +86,10 @@ impl<'de> Deserialize<'de> for Status {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> std::result::Result<Self, D::Error> {
         let mut value = Value::deserialize(decoder)?;
         if let Some(fields) = value.as_object_mut() {
-            if fields.len() == 5 && fields.contains_key("agents") && fields.contains_key("at")
+            let known_keys = fields.keys().all(|k| {
+                matches!(k.as_str(), "agents" | "at" | "model_active" | "model_queued" | "quiescing" | "workers" | "commits")
+            });
+            if known_keys && fields.contains_key("agents") && fields.contains_key("at")
                 && fields.contains_key("model_active") && fields.contains_key("model_queued")
             {
                 if let Some(quiescing) = fields.get("quiescing").and_then(Value::as_bool) {
@@ -90,6 +99,8 @@ impl<'de> Deserialize<'de> for Status {
                         model_active: fields["model_active"].take(),
                         model_queued: fields["model_queued"].take(),
                         quiescing,
+                        workers: fields.get_mut("workers").map(Value::take).filter(|v| !v.is_null()),
+                        commits: fields.get_mut("commits").map(Value::take).filter(|v| !v.is_null()),
                     });
                 }
             }
@@ -369,6 +380,25 @@ mod tests {
             let bytes = serde_json::to_vec(&status).unwrap();
             assert_eq!(serde_json::from_slice::<Status>(&bytes).unwrap(), status);
         }
+    }
+
+    #[test]
+    fn observed_status_passes_through_workers_and_commits() {
+        let raw = json!({
+            "state": "running",
+            "wall_ms": 2500,
+            "instances": [{"id": "a0", "state": "idle"}],
+            "model_active": 1,
+            "model_queued": 0,
+            "workers": [{"worker": 0, "busy_ms": 120, "current": "a0", "queued": 3, "last_wait_ms": 45, "long_turns": 1}],
+            "commits": {"count": 12, "p50_ms": 1.2, "p99_ms": 8.4, "max_ms": 15.0}
+        });
+        let status = Status::read(raw);
+        let serialized = serde_json::to_value(&status).unwrap();
+        assert_eq!(serialized["workers"][0]["busy_ms"], 120);
+        assert_eq!(serialized["commits"]["p99_ms"], 8.4);
+        let bytes = serde_json::to_vec(&status).unwrap();
+        assert_eq!(serde_json::from_slice::<Status>(&bytes).unwrap(), status);
     }
 
     #[test]
