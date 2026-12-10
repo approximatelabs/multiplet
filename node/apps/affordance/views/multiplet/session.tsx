@@ -84,10 +84,9 @@ function useSessionLoop(log, { fold, foldGen, start_idle = false, hasInput = () 
         setStep(s => s + 1);
         return;
       }
-      let out = null;
       const gen = foldGen();
       try {
-        out = await log.call();
+        await log.step();
       } catch (e) {
         const msg = e.message || "";
         if (e.name === "ContextError") {
@@ -117,12 +116,6 @@ function useSessionLoop(log, { fold, foldGen, start_idle = false, hasInput = () 
           harness.stop({reason: "loop_error", error: msg});
           return;
         }
-        await backoff();
-        return;
-      }
-      try {
-        await log.dispatch(out);
-      } catch (e) {
         await backoff();
         return;
       }
