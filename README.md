@@ -1,8 +1,10 @@
 # Multiplet
 
+**[multiplet.ai](https://multiplet.ai)** · **[Docs](https://multiplet.ai/docs/)** · **[Hosted Console](https://console.multiplet.ai/)** · **[Pricing](https://multiplet.ai/pricing/)**
+
 Multiplet runs fleets of hundreds to thousands of LLM agents, each with its own VM, on any x86-64 Linux KVM machine (calling any OpenAI- or Anthropic-compatible model API) or GPU nodes with local serving (such as SGLang or vLLM), and delivers everything they produced.
 
-This repository is everything needed to run fleets on your own machines (serving the public API directly on standalone nodes). The hosted service at multiplet.ai (accounts, billing, console and cloud machines) is built on this code and talks to nodes only through the node API over the link a node opens to it. See [ARCHITECTURE.md](ARCHITECTURE.md).
+This repository is everything needed to run fleets on your own machines (serving the public API directly on standalone nodes). The hosted service at [multiplet.ai](https://multiplet.ai) (accounts, billing, console and cloud machines) is built on this code and talks to nodes only through the node API over the link a node opens to it. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Install
 
