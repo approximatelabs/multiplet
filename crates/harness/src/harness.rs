@@ -1401,6 +1401,113 @@ pub fn start(host: &Host, uid: &str, work: &Path, spec: &Fleet, addresses: &Valu
     })
 }
 
+/// Prepared deployment state for launching a fleet's Affordance harness in an isolated remote
+/// container/pod rather than a local child process.
+pub struct PreparedRemote {
+    pub config: NodeConfig,
+    pub applied: Affordance,
+    pub continuation: bool,
+    pub terminal_before: Vec<String>,
+    pub agent_ids: Vec<String>,
+}
+
+/// Update `runtime/bindings.json` and execution-meter agent membership for an already-running
+/// remote harness without restarting it.
+pub fn rebind_remote(work: &Path, spec: &Fleet, addresses: &Value, permission: Option<&Value>) -> Result<()> {
+    let addresses = Option::<AddressMap>::deserialize(addresses)?.unwrap_or_default();
+    let granted = permission.map(kernel::permission::Permission::of).transpose()?.flatten();
+    if let Some(permission) = permission {
+        rebind(work, spec, &addresses, permission, granted.as_ref())?;
+    }
+    Ok(())
+}
+
+/// Prepare all workspace files (`runtime/affordance.json`, `runtime/bindings.json`,
+/// `runtime/models.json`, `agents/control`, `outbox`, `requests`, pins, and `observed.json`
+/// rotation) for a remote harness pod, sizing worker threads to `pod_cpus`.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_remote(
+    host: &Host,
+    work: &Path,
+    spec: &Fleet,
+    addresses: &Value,
+    config: &NodeConfig,
+    resume: bool,
+    permission: Option<&Value>,
+    pod_cpus: usize,
+) -> Result<PreparedRemote> {
+    let granted = permission.map(kernel::permission::Permission::of).transpose()?.flatten();
+    crate::host::authority_check(work, "harness", granted.as_ref())?;
+    let addresses = Option::<AddressMap>::deserialize(addresses)?.unwrap_or_default();
+    let directory = work.join("agents");
+    let mut continuation = resume && directory.join(RUN_RECORD).is_file();
+    if !continuation && !children_with(&directory, "agent.json")?.is_empty() {
+        from_files(work)?;
+    }
+    let selected = crate::runtime_inputs::resolve(config)?;
+    let cpus: Vec<i64> = (0..pod_cpus.max(1) as i64).collect();
+    let (resolved_cfg, applied, pins, release) = loop {
+        let mut cfg = selected.clone();
+        let mut rel = host.programs.release.clone();
+        let res = (|| -> Result<(NodeConfig, Affordance, String, Option<PathBuf>)> {
+            if let Some(own) = &rel {
+                let stored_pins = section(work)?.pins.unwrap_or(Pins { identity: String::new(), release: None, at: 0.0 });
+                let pinned = crate::host::release_pinned(own, &stored_pins, continuation)?;
+                cfg = crate::host::release_on(&cfg, &pinned)?;
+                rel = Some(pinned);
+            }
+            let root_path = config.host_root.as_deref().filter(|text| !text.is_empty()).map(Path::new);
+            cfg = crate::runtime_inputs::installed_views(&cfg, root_path)?;
+            configuration_preflight(spec, &cfg, Some(work))?;
+            if permission.is_some() && !crate::runtime_inputs::supports_execution_authority(&cfg)? {
+                return Err(errors::not_resumable("this node's command executor cannot enforce host execution permissions"));
+            }
+            let applied = configure(host, work, spec, &addresses, &cfg, Some(&cpus))?;
+            let pins = runtime_identity(&cfg, &applied)?;
+            check_current(work, &pins, continuation)?;
+            Ok((cfg, applied, pins, rel))
+        })();
+        match res {
+            Ok(ok) => break ok,
+            Err(error) if errors::is_not_resumable(&error) => {
+                if !continuation { return Err(error); }
+                from_files(work)?;
+                continuation = false;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    if let Some(permission) = permission {
+        rebind(work, spec, &addresses, permission, granted.as_ref())?;
+    }
+    system::mkdir_parents(&directory)?;
+    system::mkdir_parents(&work.join("requests"))?;
+    control_directory(work)?;
+    crate::outbox::ensure(&work.join("outbox"))?;
+    let observed_path = directory.join("observed.json");
+    let terminal_before = if continuation {
+        match read_observation(&observed_path) {
+            Ok(agents) => terminal_agents(&agents),
+            Err(error) if matches!(error.kind, Kind::Io | Kind::Invalid) => Vec::new(),
+            Err(error) => return Err(error),
+        }
+    } else { Vec::new() };
+    if observed_path.exists() {
+        system::rename_paths(&observed_path, &directory.join(format!("observed-before-{}.json", crate::system::wall_time_ns())))?;
+    }
+    mark_address_guard(work)?;
+    system::unlink_missing_ok(&directory.join("control/pause.json"))?;
+    system::unlink_missing_ok(&directory.join("checkpoint.json"))?;
+    let release_name = release.as_ref().and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
+    let pinned = Pins { identity: pins, release: release_name, at: crate::system::wall_time() };
+    record(work, |held| {
+        held.pins = Some(pinned);
+        held.permission = granted;
+    })?;
+    let agent_ids: Vec<String> = applied.agents.iter().map(|agent| agent.id.clone()).collect();
+    Ok(PreparedRemote { config: resolved_cfg, applied, continuation, terminal_before, agent_ids })
+}
+
 pub const OOM_SCORE_HARNESS: i64 = -500;
 pub const LAUNCH_ENV: &str = "MULTIPLET_OWNED_LAUNCH";
 

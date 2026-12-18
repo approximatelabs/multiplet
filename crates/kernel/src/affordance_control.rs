@@ -9,9 +9,10 @@
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How long a request waits for its answer. An event is answered once its journal line is
@@ -20,6 +21,14 @@ pub const ANSWER_S: f64 = 30.0;
 
 /// A run's control socket, relative to its fleet's workspace (`--control`).
 pub const SOCKET: &str = "runtime/affordance.sock";
+
+/// Optional TCP control endpoint pointer for remote harness pods (`host:port`).
+pub const TCP_POINTER: &str = "runtime/affordance.tcp";
+
+/// Corresponding TCP pointer path next to a control socket path.
+pub fn tcp_pointer_for(socket: &Path) -> PathBuf {
+    socket.with_extension("tcp")
+}
 
 /// The operations a run accepts on its control socket.
 #[derive(Serialize)]
@@ -132,30 +141,100 @@ impl Incoming {
     }
 }
 
-/// One connection to a run's control socket.
+enum ControlStream {
+    Unix(UnixStream),
+    Tcp(TcpStream),
+}
+
+impl ControlStream {
+    fn try_clone(&self) -> std::io::Result<Self> {
+        match self {
+            Self::Unix(s) => s.try_clone().map(Self::Unix),
+            Self::Tcp(s) => s.try_clone().map(Self::Tcp),
+        }
+    }
+
+    fn set_read_timeout(&self, dur: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Unix(s) => s.set_read_timeout(dur),
+            Self::Tcp(s) => s.set_read_timeout(dur),
+        }
+    }
+
+    fn set_write_timeout(&self, dur: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Unix(s) => s.set_write_timeout(dur),
+            Self::Tcp(s) => s.set_write_timeout(dur),
+        }
+    }
+}
+
+impl Read for ControlStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Unix(s) => s.read(buf),
+            Self::Tcp(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for ControlStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Unix(s) => s.write(buf),
+            Self::Tcp(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Unix(s) => s.flush(),
+            Self::Tcp(s) => s.flush(),
+        }
+    }
+}
+
+/// One connection to a run's control socket (local Unix socket or remote TCP proxy).
 pub struct Control {
-    writer: UnixStream,
-    reader: BufReader<UnixStream>,
+    writer: ControlStream,
+    reader: BufReader<ControlStream>,
     next: u64,
 }
 
 /// Whether an error means the run is not there to answer (no socket, nobody listening):
 /// a run that is not running has nothing to close and takes no event.
 pub fn not_running(error: &Error) -> bool {
-    matches!(error.errno, Some(libc::ENOENT | libc::ECONNREFUSED | libc::ENOTDIR))
+    matches!(
+        error.errno,
+        Some(libc::ENOENT | libc::ECONNREFUSED | libc::ENOTDIR | libc::EHOSTUNREACH | libc::ENETUNREACH)
+    )
 }
 
 impl Control {
     pub fn connect(path: &Path, timeout_s: f64) -> Result<Control> {
-        // No socket file is no run (checked first: a long path fails to connect with another error).
-        if !path.exists() {
-            return Err(Error::os(&std::io::Error::from_raw_os_error(libc::ENOENT), Some(path)));
-        }
-        let stream = connect_shared(path).map_err(|e| Error::os(&e, Some(path)))?;
-        let timeout = Some(Duration::from_secs_f64(timeout_s.max(0.001)));
-        stream.set_read_timeout(timeout).map_err(|e| Error::os(&e, Some(path)))?;
-        stream.set_write_timeout(timeout).map_err(|e| Error::os(&e, Some(path)))?;
-        let reader = BufReader::new(stream.try_clone().map_err(|e| Error::os(&e, Some(path)))?);
+        let timeout_dur = Duration::from_secs_f64(timeout_s.max(0.001));
+        let (stream, source): (ControlStream, PathBuf) = if path.exists() {
+            let s = connect_shared(path).map_err(|e| Error::os(&e, Some(path)))?;
+            (ControlStream::Unix(s), path.to_path_buf())
+        } else {
+            let tcp_path = tcp_pointer_for(path);
+            if !tcp_path.is_file() {
+                return Err(Error::os(&std::io::Error::from_raw_os_error(libc::ENOENT), Some(path)));
+            }
+            let raw = std::fs::read_to_string(&tcp_path).map_err(|e| Error::os(&e, Some(&tcp_path)))?;
+            let addr: SocketAddr = raw
+                .trim()
+                .parse()
+                .map_err(|e| Error::invalid(format!("control tcp pointer {}: {e}", tcp_path.display())))?;
+            let s = TcpStream::connect_timeout(&addr, timeout_dur)
+                .map_err(|e| Error::os(&e, Some(&tcp_path)))?;
+            let _ = s.set_nodelay(true);
+            (ControlStream::Tcp(s), tcp_path)
+        };
+        let timeout = Some(timeout_dur);
+        stream.set_read_timeout(timeout).map_err(|e| Error::os(&e, Some(&source)))?;
+        stream.set_write_timeout(timeout).map_err(|e| Error::os(&e, Some(&source)))?;
+        let reader = BufReader::new(stream.try_clone().map_err(|e| Error::os(&e, Some(&source)))?);
         Ok(Control { writer: stream, reader, next: 1 })
     }
 
@@ -498,5 +577,43 @@ mod tests {
         assert!(sharer.join().unwrap());
         assert_eq!(mode_of(&socket), 0o600);
         drop(server);
+    }
+
+    #[test]
+    fn tcp_pointer_supports_observed_post_and_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        std::fs::create_dir(work.join("runtime")).unwrap();
+        let socket = work.join(SOCKET);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::fs::write(tcp_pointer_for(&socket), format!("{addr}\n")).unwrap();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut writer = stream;
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() > 0 {
+                    let req: Value = serde_json::from_str(line.trim_end()).unwrap();
+                    let val = match req["type"].as_str() {
+                        Some("status") => json!({"state": "running", "instances": [{"id": "a0"}], "wall_ms": 1500.0}),
+                        Some("event") => json!({"delivered": true}),
+                        Some("close") => json!({"closed": true}),
+                        _ => json!({}),
+                    };
+                    let reply = json!({"type": "result", "id": req["id"], "value": val});
+                    writer.write_all(format!("{reply}\n").as_bytes()).unwrap();
+                }
+            }
+        });
+
+        let st = observed(&socket).unwrap().unwrap();
+        assert!(!st.quiescing);
+        let posted = post(&socket, "a0", "message", &json!({"text": "hello"}), Some("op-1")).unwrap();
+        assert_eq!(posted["delivered"], json!(true));
+        assert!(close(&socket, 1000).unwrap());
+        server.join().unwrap();
     }
 }
