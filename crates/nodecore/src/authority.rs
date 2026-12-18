@@ -48,6 +48,9 @@ pub trait Host: Send + Sync {
     fn gate(&self, work: &Path, wait: bool) -> Result<Box<dyn GateGuard>> {
         Ok(Box::new(gate(work, wait)?))
     }
+    fn gate_shared(&self, work: &Path, wait: bool) -> Result<Box<dyn GateGuard>> {
+        Ok(Box::new(gate_shared(work, wait)?))
+    }
     fn check(&self, work: &Path, action: &str, permission: Option<&Permission>, scope: &Scope) -> Result<Option<Snapshot>> {
         _check(self, work, action, permission, scope)
     }
@@ -144,13 +147,24 @@ impl GateGuard for Gate {
     }
 }
 pub fn gate(work: &Path, wait: bool) -> Result<Gate> {
+    gate_with_mode(work, wait, libc::LOCK_EX)
+}
+
+/// Shared execution-authority gate (`LOCK_SH`): admits concurrent read-only checks
+/// (such as `vm_exec` spawning SSH commands) without serializing them against each other,
+/// while still fencing strictly against exclusive authority publication (`LOCK_EX`).
+pub fn gate_shared(work: &Path, wait: bool) -> Result<Gate> {
+    gate_with_mode(work, wait, libc::LOCK_SH)
+}
+
+fn gate_with_mode(work: &Path, wait: bool, mode: libc::c_int) -> Result<Gate> {
     let fence = crate::deletion_fence::writer_held(work)?;
     let path = _home(work)?.join(LOCK);
     let lock = kernel::fs::open_append(&path)?;
     let acquired = if wait {
-        kernel::fs::flock_within(&lock, &path, libc::LOCK_EX, multiplet_config::lock_wait())
+        kernel::fs::flock_within(&lock, &path, mode, multiplet_config::lock_wait())
     } else {
-        kernel::fs::flock(&lock, libc::LOCK_EX | libc::LOCK_NB)
+        kernel::fs::flock(&lock, mode | libc::LOCK_NB)
     };
     match acquired {
         Err(e) if e.is_blocking() => Err(Error::new(
@@ -304,7 +318,12 @@ pub fn effect<T>(
     run: impl FnOnce(Option<Snapshot>) -> Result<T>,
 ) -> Result<T> {
     let root = root(work, p);
-    under_gate(host.gate(root, wait)?, || run(host.check(root, action, p, scope)?))
+    let guard = if action == "exec" {
+        host.gate_shared(root, wait)?
+    } else {
+        host.gate(root, wait)?
+    };
+    under_gate(guard, || run(host.check(root, action, p, scope)?))
 }
 
 /// Hold the native gate across an effect owned by another service adapter.
@@ -787,6 +806,29 @@ mod tests {
             .unwrap(),
             3
         );
+    }
+
+    #[test]
+    fn test_gate_shared_allows_concurrent_readers_and_blocks_exclusive_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("projects/f");
+        std::fs::create_dir_all(&work).unwrap();
+        let r1 = gate_shared(&work, false).unwrap();
+        let r2 = gate_shared(&work, false).unwrap();
+        // Exclusive writer must see Busy while any shared reader holds the gate.
+        let err = gate(&work, false).err().expect("exclusive gate must block on shared readers");
+        assert_eq!(err.class, "Busy");
+        Box::new(r1).exit().unwrap();
+        let err2 = gate(&work, false).err().expect("exclusive gate must block on remaining reader");
+        assert_eq!(err2.class, "Busy");
+        Box::new(r2).exit().unwrap();
+        // Once all readers exit, exclusive writer acquires immediately and blocks readers.
+        let w = gate(&work, false).unwrap();
+        let r_err = gate_shared(&work, false).err().expect("shared reader must block on exclusive writer");
+        assert_eq!(r_err.class, "Busy");
+        Box::new(w).exit().unwrap();
+        let r3 = gate_shared(&work, false).unwrap();
+        Box::new(r3).exit().unwrap();
     }
 }
 
