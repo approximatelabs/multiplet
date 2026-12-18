@@ -1441,7 +1441,7 @@ pub fn prepare_remote(
     let addresses = Option::<AddressMap>::deserialize(addresses)?.unwrap_or_default();
     let directory = work.join("agents");
     let mut continuation = resume && directory.join(RUN_RECORD).is_file();
-    if !continuation && !children_with(&directory, "agent.json")?.is_empty() {
+    if !continuation && (directory.join(RUN_RECORD).exists() || !children_with(&directory, "agent.json")?.is_empty()) {
         from_files(work)?;
     }
     let selected = crate::runtime_inputs::resolve(config)?;
@@ -1456,8 +1456,8 @@ pub fn prepare_remote(
                 cfg = crate::host::release_on(&cfg, &pinned)?;
                 rel = Some(pinned);
             }
-            let root_path = config.host_root.as_deref().filter(|text| !text.is_empty()).map(Path::new);
-            cfg = crate::runtime_inputs::installed_views(&cfg, root_path)?;
+            // Remote harness pods mount only the fleet workspace (never hostRoot), so keep
+            // the immutable container-baked view paths instead of copying into hostRoot/app-views.
             configuration_preflight(spec, &cfg, Some(work))?;
             if permission.is_some() && !crate::runtime_inputs::supports_execution_authority(&cfg)? {
                 return Err(errors::not_resumable("this node's command executor cannot enforce host execution permissions"));
