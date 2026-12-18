@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "dependency": "affordance",
-  "commit": "bcd46a41f7b94bde584e0b127de2cf23b6840bc2",
-  "tree": "4931bd538d9d5ba2550828526773110b368abd22",
+  "commit": "ff84b2cfc81ee9904765e1de6a721da6cf730266",
+  "tree": "7026fce903f53f50eea172dfc0100b5754d4ce33",
   "harness_contract": 10,
   "runtime_break": 1,
   "features": [
