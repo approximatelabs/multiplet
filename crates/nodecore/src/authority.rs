@@ -160,7 +160,7 @@ pub fn gate_shared(work: &Path, wait: bool) -> Result<Gate> {
 fn gate_with_mode(work: &Path, wait: bool, mode: libc::c_int) -> Result<Gate> {
     use std::os::unix::fs::OpenOptionsExt;
     let fence = crate::deletion_fence::writer_held(work)?;
-    let path = _home(work)?.join(LOCK);
+    let path = kernel::fs::local_lock_path(&_home(work)?.join(LOCK))?;
     // Open read+append so `LOCK_SH` succeeds on Linux NFS (which requires FMODE_READ for LOCK_SH)
     // as well as local filesystems.
     let lock = fs::OpenOptions::new()

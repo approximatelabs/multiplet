@@ -169,6 +169,49 @@ pub fn open_append(path: &Path) -> Result<File> {
     OpenOptions::new().append(true).create(true).mode(0o666).open(path).map_err(|e| Error::os(&e, Some(path)))
 }
 
+/// On Linux NFSv4 (which ignores `local_lock=all` and forces network `LOCK`/`LOCKU` RPCs),
+/// map an advisory lock file path located on an NFS mount (`NFS_SUPER_MAGIC`) to a deterministic
+/// local path under `/tmp/multiplet-locks/` so per-pod `vm_exec` locks stay local (<1 us) and
+/// never generate NFSv4 lock state storms. On local filesystems (ext4/XFS/tmpfs), returns `path`
+/// unchanged.
+pub fn local_lock_path(path: &Path) -> Result<PathBuf> {
+    if !is_nfs_path(path) {
+        return Ok(path.to_path_buf());
+    }
+    local_lock_path_in(Path::new("/tmp/multiplet-locks"), path)
+}
+
+#[cfg(target_os = "linux")]
+fn is_nfs_path(path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let probe = if path.exists() {
+        path
+    } else {
+        path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    };
+    let Ok(cpath) = CString::new(probe.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(cpath.as_ptr(), &mut stat) } != 0 {
+        return false;
+    }
+    stat.f_type == libc::NFS_SUPER_MAGIC
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_nfs_path(_path: &Path) -> bool {
+    false
+}
+
+fn local_lock_path_in(dir: &Path, path: &Path) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    mkdirs(dir)?;
+    let hex = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
+    Ok(dir.join(format!("{hex}.lock")))
+}
+
 pub fn mkdirs(path: &Path) -> Result<()> {
     fs::create_dir_all(path).map_err(|e| Error::os(&e, Some(path)))
 }
@@ -466,5 +509,19 @@ mod release_tests {
             drop(go);
             child.join().unwrap();
         }
+    }
+
+    #[test]
+    fn local_lock_path_maps_distinct_paths_deterministically_into_local_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = Path::new("/data/multiplet/control/fleet-control/f1/execution-authority.lock");
+        let p2 = Path::new("/data/multiplet/control/projects/f1/executions/abc/lock");
+        let m1a = local_lock_path_in(dir.path(), p1).unwrap();
+        let m1b = local_lock_path_in(dir.path(), p1).unwrap();
+        let m2 = local_lock_path_in(dir.path(), p2).unwrap();
+        assert_eq!(m1a, m1b);
+        assert_ne!(m1a, m2);
+        assert!(m1a.starts_with(dir.path()));
+        assert!(m2.starts_with(dir.path()));
     }
 }

@@ -585,8 +585,19 @@ pub fn keep_whole(root: &Path, agent: &str, key: &str, outcome: &Outcome, raw: &
     let hash = format!("{:x}", Sha256::digest(agent.as_bytes()));
     let listing = root.join(KEPT).join(&hash[..32]);
     kernel::fs::mkdirs(listing.parent().unwrap())?;
-    let f = OpenOptions::new().read(true).append(true).create(true).open(&listing).map_err(|e| Error::os(&e, Some(&listing)))?;
-    let held = kernel::fs::flocked(f, libc::LOCK_EX)?; let mut f = held.file();
+    let lock_default = listing.with_extension("lock");
+    let lock_path = kernel::fs::local_lock_path(&lock_default)?;
+    let (local_guard, held_guard, mut f) = if lock_path != lock_default {
+        let lf = OpenOptions::new().read(true).append(true).create(true).open(&lock_path).map_err(|e| Error::os(&e, Some(&lock_path)))?;
+        let lg = kernel::fs::flocked(lf, libc::LOCK_EX)?;
+        let file = OpenOptions::new().read(true).write(true).create(true).open(&listing).map_err(|e| Error::os(&e, Some(&listing)))?;
+        (Some(lg), None, file)
+    } else {
+        let file = OpenOptions::new().read(true).append(true).create(true).open(&listing).map_err(|e| Error::os(&e, Some(&listing)))?;
+        let held = kernel::fs::flocked(file, libc::LOCK_EX)?;
+        let file = held.file().try_clone().map_err(|e| Error::os(&e, Some(&listing)))?;
+        (None, Some(held), file)
+    };
     let mut text = String::new();
     f.read_to_string(&mut text)?;
     let mut kept: Vec<&str> = text.split_whitespace().filter(|k| *k != key).collect();
@@ -600,8 +611,16 @@ pub fn keep_whole(root: &Path, agent: &str, key: &str, outcome: &Outcome, raw: &
         }
     }
     f.set_len(0)?;
+    f.seek(SeekFrom::Start(0))?;
     writeln!(f, "{}", kept[split..].join("\n"))?;
-    held.finish()
+    drop(f);
+    if let Some(held) = held_guard {
+        held.finish()?;
+    }
+    if let Some(lg) = local_guard {
+        lg.finish()?;
+    }
+    Ok(())
 }
 
 /// Where a recorded command's result is.
@@ -663,8 +682,8 @@ pub fn recorded_execution(
     let key = execution_key(agent, task);
     let directory = root.join(&key);
     kernel::fs::mkdirs(&directory)?;
-    let lock_path = directory.join("lock");
-    let lock = OpenOptions::new().create(true).append(true).open(&lock_path).map_err(|e| Error::os(&e, Some(&lock_path)))?;
+    let lock_path = kernel::fs::local_lock_path(&directory.join("lock"))?;
+    let lock = OpenOptions::new().read(true).create(true).append(true).open(&lock_path).map_err(|e| Error::os(&e, Some(&lock_path)))?;
     let _lock = kernel::fs::flocked(lock, libc::LOCK_EX)?;
     let result = directory.join("result.json");
     if result.exists() {
